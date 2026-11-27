@@ -313,8 +313,8 @@ CRT_ATR_PERIOD = 14
 # agentic/renders inside the package; both are gitignored runtime output. Set
 # them to move the agent's durable state (per-symbol JSON) or its rendered PNGs
 # elsewhere (e.g. a mounted volume). AGENT_HTTP_TIMEOUT_S is the per-request read
-# timeout for the live transport, and the ceiling the runtime uses to size its
-# thread-join budget.
+# timeout for the live transport; the 180-second default lets a quiet model call
+# reach its no-response retry threshold before the bounded transport backoff.
 AGENT_ENABLED = False          # autostart the watchdog+loop at server start
 AGENT_MODE = "live"            # "mock" (scripted agent, zero spend) | "live" (vision model)
 AGENT_MODEL = ""               # "" = inherit the LLM_PROVIDER model (e.g. qwen/qwen3.8-27b)
@@ -352,7 +352,7 @@ AGENT_MAX_RENDERS_PER_TURN = 25
 AGENT_MIN_TURN_INTERVAL_S = 60
 AGENT_MAX_TURNS_PER_HOUR = 30
 AGENT_MAX_TURNS_PER_DAY = 240
-AGENT_HTTP_TIMEOUT_S = 120.0   # per-request timeout for the live transport
+AGENT_HTTP_TIMEOUT_S = 180.0   # retry a live model call after 3 minutes without socket activity
 AGENT_HTTP_USER_AGENT = "trading-bot-agent/1.0"  # must match agent_service.DEFAULT_USER_AGENT (Cloudflare 1010 blocks urllib's default)
 AGENT_STATE_DIR = ""           # "" -> agentic/state (gitignored default)
 AGENT_RENDER_DIR = ""          # "" -> agentic/renders (gitignored default)

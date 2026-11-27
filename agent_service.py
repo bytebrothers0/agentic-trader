@@ -205,7 +205,7 @@ class AgentConfig:
     max_tokens: int = DEFAULT_MAX_TOKENS
     temperature: float = 0.0
     poll_s: float = 15.0
-    http_timeout_s: float = 120.0
+    http_timeout_s: float = 180.0
     #: The ``User-Agent`` every live request carries. Never blank in practice:
     #: :func:`make_transport` falls back to :data:`DEFAULT_USER_AGENT`, because
     #: urllib's built-in ``Python-urllib/3.x`` is blocked at the edge by
@@ -454,6 +454,9 @@ def make_transport(config: AgentConfig) -> Transport:
             attempts = 0
             while True:
                 try:
+                    # urllib's timeout is an inactivity timeout on socket I/O;
+                    # after the configured 180-second default without a
+                    # response, socket.timeout enters the retry path below.
                     with urllib.request.urlopen(request, timeout=timeout_s) as response:
                         raw = response.read().decode("utf-8")
                     return json.loads(raw)
