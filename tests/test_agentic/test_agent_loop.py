@@ -22,6 +22,7 @@ from _fixtures import (
     at,
     bars_rows,
     candles_payload,
+    day,
     level as _level,
     snapshot as _snapshot,
     snapshot_payload,
@@ -34,8 +35,11 @@ from agentic.agent_loop import (
     AgentReply,
     AgentRequest,
     ScriptedAgent,
+    _proposal_completes_workflow,
     _required_workflow_tool,
+    _workflow_state,
 )
+from agentic.chart_control import ChartActionBroker
 
 
 def _leash_calls() -> int:
@@ -881,6 +885,165 @@ def test_context_liquidity_result_requires_a_real_pin_then_a_watch_or_proposal()
     assert _required_workflow_tool(log, require_watch=True) == ""
 
 
+def test_m15_entry_stage_does_not_require_a_separate_crt_lookup():
+    log = [{
+        "call": {"name": "set_view", "arguments": {
+            "timeframe": "M15", "families": ["crt"],
+        }},
+        "result": {"ok": True, "result": {
+            "timeframe": "M15", "layout": "single", "families": ["crt"],
+        }},
+    }]
+
+    state = _workflow_state(log, entry_timeframe="M15")
+
+    assert state["entry_crt_selected"] is False
+
+
+def test_level_key_lookup_infers_its_timeframe_from_the_key(tmp_path):
+    clock = FakeClock(at(6, 0))
+    store = _store(tmp_path, clock)
+    stub = FeedStub(price=4130.0, atr=8.0)
+    stub.set_levels([_level(
+        "crt", type="BULLISH", price=4123.085, time=ts(day(5, 12)),
+        state="MANIPULATED", variant="inside_bar", range_low=4123.085,
+        range_high=4166.25, target=4166.25,
+    )], timeframe="H4")
+    feed = stub.build()
+    key = feed.snapshot("XAUUSDm", "H4", families=["crt"], bars=180).levels[0].level_key
+    registry = ToolRegistry(store, feed, _renderer(tmp_path, clock), clock=clock)
+
+    result = registry.execute(ToolCall(name="level_lookup", arguments={"level_key": key}))
+
+    assert result.ok
+    assert result.result["matches"][0]["timeframe"] == "H4"
+    assert any(call[1] == "H4" for call in stub.snapshot_calls)
+
+
+def test_candle_lookup_returns_exact_ohlc_and_timestamps(tmp_path):
+    clock = FakeClock(at(6, 0))
+    store = _store(tmp_path, clock)
+    rows = bars_rows(4, start=ts(day(6, 5)), price=4120.0)
+    stub = FeedStub(price=4130.0, atr=8.0)
+    stub.set_candles(rows, timeframe="M15")
+    registry = ToolRegistry(store, stub.build(), _renderer(tmp_path, clock), clock=clock)
+
+    result = registry.execute(ToolCall(
+        name="candle_lookup", arguments={"timeframe": "M15", "count": 2},
+    ))
+
+    assert result.ok
+    candles = result.result["candles"]
+    assert len(candles) == 2
+    assert candles[0]["time"] == ts(day(6, 5, 30))
+    assert candles[0]["open"] == approx(rows[2][1])
+    assert candles[0]["high"] == approx(rows[2][2])
+    assert candles[0]["low"] == approx(rows[2][3])
+    assert candles[0]["close"] == approx(rows[2][4])
+    assert candles[1]["time"] == ts(day(6, 5, 45))
+
+
+def test_higher_timeframe_crt_candidate_view_hides_dead_history(tmp_path):
+    clock = FakeClock(at(6, 0))
+    store = _store(tmp_path, clock)
+    registry = ToolRegistry(store, _stub_with_fvg().build(), _renderer(tmp_path, clock), clock=clock)
+
+    result = registry.execute(ToolCall(name="set_view", arguments={
+        "timeframe": "H4", "families": ["crt"], "status_filter": "all",
+    }))
+
+    assert result.ok
+    assert result.result["status_filter"] == "live"
+
+
+def test_agent_workflow_requires_entry_timeframe_ohlc_after_render(monkeypatch):
+    import agentic.agent_loop as loop_module
+
+    state = {
+        "context_view": True, "w1_view": True, "w1_render": True,
+        "d1_view": True, "d1_render": True, "confirm_view": True,
+        "confirm_render": True, "confirm_tf": "H4", "liquidity_lookup": True,
+        "liquidity_found": False, "pin": True, "entry_view": True,
+        "entry_render": True, "entry_tf": "M15", "entry_crt_selected": False,
+        "entry_crt_lookup": False, "crt_entry_requires_candles": True,
+        "entry_candle_lookup": False, "action": False,
+    }
+    monkeypatch.setattr(loop_module, "_workflow_state", lambda *args, **kwargs: dict(state))
+    log = [
+        {"call": {"name": "set_view"}, "result": {"ok": True, "result": {"timeframe": "M15"}}},
+        {"call": {"name": "render"}, "result": {"ok": True, "result": {"manifest": {"timeframe": "M15"}}}},
+    ]
+    assert _required_workflow_tool(log, {}, require_watch=True, entry_timeframe="M15") == "candle_lookup"
+
+    log.append({"call": {"name": "candle_lookup", "arguments": {"timeframe": "M15", "count": 20}},
+                "result": {"ok": True}})
+    state["entry_candle_lookup"] = True
+    assert _required_workflow_tool(log, {}, require_watch=True, entry_timeframe="M15") == "add_watch"
+
+
+def test_a_proposal_cannot_short_circuit_an_unfinished_view(monkeypatch):
+    import agentic.agent_loop as loop_module
+
+    log = [
+        {"call": {"name": "set_thesis"}, "result": {"ok": True, "result": {
+            "storyline": "setup checked", "invalidation": "close below range",
+        }}},
+        {"call": {"name": "propose_trade"}, "result": {"ok": True}},
+    ]
+    monkeypatch.setattr(loop_module, "_required_workflow_tool", lambda *a, **k: "render")
+    assert not _proposal_completes_workflow(
+        log, {}, require_watch=True, entry_timeframe="M15",
+    )
+
+    monkeypatch.setattr(loop_module, "_required_workflow_tool", lambda *a, **k: "")
+    assert _proposal_completes_workflow(
+        log, {}, require_watch=True, entry_timeframe="M15",
+    )
+
+
+def test_a_watch_with_a_saved_thesis_can_finish_the_workflow(monkeypatch):
+    import agentic.agent_loop as loop_module
+
+    log = [
+        {"call": {"name": "set_thesis"}, "result": {"ok": True, "result": {
+            "storyline": "wait for bullish confirmation", "invalidation": "close below range",
+        }}},
+        {"call": {"name": "add_watch"}, "result": {"ok": True}},
+    ]
+    monkeypatch.setattr(loop_module, "_required_workflow_tool", lambda *a, **k: "")
+
+    assert _proposal_completes_workflow(
+        log, {}, require_watch=True, entry_timeframe="M15",
+    )
+
+
+def test_set_thesis_after_an_existing_watch_stops_tool_loop(tmp_path, monkeypatch):
+    import agentic.agent_loop as loop_module
+
+    monkeypatch.setattr(loop_module, "_required_workflow_tool", lambda *a, **k: "")
+    monkeypatch.setattr(loop_module, "CLOSING_CALL", False)
+    clock = FakeClock(at(6, 0))
+    store = _store(tmp_path, clock)
+    agent = ScriptedAgent([
+        AgentReply(tool_calls=[ToolCall(name="add_watch", arguments={
+            "condition": "bos_forms", "params": {"timeframe": "M15"},
+            "ttl_hours": 1, "reason": "wait for confirmation",
+        })]),
+        AgentReply(tool_calls=[ToolCall(name="set_thesis", arguments={
+            "bias": "bullish", "storyline": "reclaim developing",
+            "invalidation": "close below the swept low", "confidence": 0.5,
+        })]),
+    ])
+    loop = AgentLoop(store, _stub_with_fvg().build(), _renderer(tmp_path, clock), agent, clock=clock)
+
+    outcome = loop.run_turn(trigger="request")
+
+    assert outcome.ok
+    assert outcome.tool_calls == 2
+    assert len(agent.requests) == 2
+    assert len(store.data.proposals) == 0
+
+
 def test_context_view_rejects_inherited_all_family_or_single_timeframe_dials(tmp_path):
     clock = FakeClock(at(6, 0))
     store = _store(tmp_path, clock)
@@ -902,6 +1065,225 @@ def test_context_view_rejects_inherited_all_family_or_single_timeframe_dials(tmp
     assert crowded.ok and len(crowded.result["families"]) == 3
     assert crowded.result["families"] == ["liquidity", "bos", "ob"]
     assert crowded.result["families_deferred"] == ["fvg"]
+
+
+def test_interactive_set_view_updates_browser_and_rotates_chart_view_id(tmp_path):
+    clock = FakeClock(at(6, 0))
+    store = _store(tmp_path, clock)
+    actions = []
+
+    def chart_action(action):
+        actions.append(action)
+        result = {
+            "symbol": "XAUUSDm", "timeframe": "H4",
+            "coordinate_map": {"schema": "chart-map-v1", "index_origin": 0},
+        }
+        if action["operation"].startswith("preview_draw_"):
+            result["resolved_points"] = [
+                {"time": 100 + point["index"], "price": point["price"]}
+                for point in action["payload"]["points"]
+            ]
+            result["preview_id"] = action["payload"]["preview_id"]
+        return {
+            "ok": True,
+            "view_id": f"fresh-{len(actions)}",
+            "result": result,
+        }
+
+    registry = ToolRegistry(
+        store, _stub_with_fvg().build(), _renderer(tmp_path, clock),
+        clock=clock, chart_action=chart_action, chart_view_id="initial-view",
+    )
+
+    result = registry.execute(ToolCall(name="set_view", arguments={
+        "timeframe": "H4", "families": [],
+    }))
+
+    assert result.ok
+    assert actions[0]["operation"] == "set_view"
+    assert actions[0]["view_id"] == "initial-view"
+    assert actions[0]["payload"]["view"]["timeframe"] == "H4"
+    assert result.result["view_id"] == "fresh-1"
+    assert registry._initial_chart_view_id == "fresh-1"
+
+    observed = registry.execute(ToolCall(name="chart_control", arguments={"action": "observe"}))
+    assert observed.ok
+    assert actions[1]["view_id"] == "fresh-1"
+    assert registry._initial_chart_view_id == "fresh-2"
+    assert observed.result["coordinate_map"]["index_origin"] == 0
+
+    preview = registry.execute(ToolCall(name="draw_line", arguments={
+        "view_id": "fresh-2",
+        "points": [{"index": 10, "price": 20}, {"index": 30, "price": 40}],
+        "text": "sync test",
+        "preview_id": "model-invented-preview-id",
+    }))
+    assert preview.ok
+    assert actions[2]["operation"] == "preview_draw_line"
+    assert actions[2]["view_id"] == "fresh-2"
+    assert actions[2]["payload"]["preview_id"] != "model-invented-preview-id"
+    assert not store.data.drawings
+
+    drawn = registry.execute(ToolCall(name="draw_line", arguments={
+        "view_id": "fresh-3", "preview_id": preview.result["preview_id"],
+        "confirm": True,
+    }))
+    assert drawn.ok
+    assert drawn.result["view_id"] == "fresh-3"
+    assert len(store.data.drawings) == 1
+    assert store.data.drawings[0].points == [
+        {"time": 110, "price": 20.0}, {"time": 130, "price": 40.0},
+    ]
+
+
+def test_interactive_draw_schema_uses_chart_indices_and_explicit_confirmation(tmp_path):
+    clock = FakeClock(at(6, 0))
+    store = _store(tmp_path, clock)
+    registry = ToolRegistry(
+        store, _stub_with_fvg().build(), _renderer(tmp_path, clock),
+        clock=clock, chart_action=lambda action: {"ok": True, "view_id": "v2", "result": {}},
+        chart_view_id="v1",
+    )
+
+    schema = next(item["parameters"] for item in registry.schemas() if item["name"] == "draw_line")
+    point_properties = schema["properties"]["points"]["items"]["properties"]
+    assert set(point_properties) == {"index", "price"}
+    assert schema["required"] == ["view_id"]
+    assert "preview_id" in schema["properties"]
+    assert "confirm" in schema["properties"]
+    assert schema["properties"]["level"]["properties"]["field"]["enum"] == ["O", "H", "L", "C"]
+    assert "end_index" in schema["properties"]
+    index_description = schema["properties"]["points"]["items"]["properties"]["index"]["description"]
+    assert "newest loaded candle at right" in index_description
+    assert "larger indices move left" in index_description
+
+
+def test_interactive_line_level_resolves_ohlc_without_price_copying(tmp_path):
+    clock = FakeClock(at(6, 0))
+    store = _store(tmp_path, clock)
+    actions = []
+
+    def chart_action(action):
+        actions.append(action)
+        payload = action["payload"]
+        assert "price" not in payload["level"]
+        return {
+            "ok": True,
+            "view_id": "preview-view",
+            "result": {
+                "preview_id": payload["preview_id"],
+                "timeframe": "D1",
+                "resolved_points": [
+                    {"index": 9, "time": 1009, "price": 123.45},
+                    {"index": 8, "time": 1008, "price": 123.45},
+                ],
+            },
+        }
+
+    registry = ToolRegistry(
+        store, _stub_with_fvg().build(), _renderer(tmp_path, clock),
+        clock=clock, chart_action=chart_action, chart_view_id="start-view",
+    )
+    result = registry.execute(ToolCall(name="draw_line", arguments={
+        "view_id": "start-view", "level": {"index": 9, "field": "L"},
+        "end_index": 8, "text": "10th L",
+    }))
+
+    assert result.ok
+    assert result.result["pending_confirmation"] is True
+    assert result.result["resolved_points"][0]["price"] == 123.45
+    assert actions[0]["operation"] == "preview_draw_line"
+    assert actions[0]["payload"]["level"] == {"index": 9, "field": "L"}
+    assert actions[0]["payload"]["end_index"] == 8
+    assert "points" not in actions[0]["payload"]
+
+    confirmed = registry.execute(ToolCall(name="draw_line", arguments={
+        "view_id": "preview-view", "preview_id": result.result["preview_id"], "confirm": True,
+    }))
+    assert confirmed.ok
+    assert store.data.drawings[0].points == [
+        {"index": 9, "time": 1009, "price": 123.45},
+        {"index": 8, "time": 1008, "price": 123.45},
+    ]
+
+
+def test_interactive_draw_rejects_confirmation_from_a_stale_view(tmp_path):
+    clock = FakeClock(at(6, 0))
+    store = _store(tmp_path, clock)
+
+    def chart_action(action):
+        return {
+            "ok": True, "view_id": "fresh-preview",
+            "result": {
+                "resolved_points": [
+                    {"time": 100 + p["index"], "price": p["price"]}
+                    for p in action["payload"]["points"]
+                ],
+                "preview_id": action["payload"]["preview_id"],
+            },
+        }
+
+    registry = ToolRegistry(
+        store, _stub_with_fvg().build(), _renderer(tmp_path, clock),
+        clock=clock, chart_action=chart_action, chart_view_id="v1",
+    )
+    preview = registry.execute(ToolCall(name="draw_line", arguments={
+        "view_id": "v1", "points": [{"index": 1, "price": 10}, {"index": 2, "price": 11}],
+    }))
+    assert preview.ok
+
+    stale = registry.execute(ToolCall(name="draw_line", arguments={
+        "view_id": "stale", "preview_id": preview.result["preview_id"], "confirm": True,
+    }))
+    assert not stale.ok
+    assert "stale" in stale.error
+    assert not store.data.drawings
+
+
+def test_chart_action_broker_returns_the_new_browser_view_id():
+    broker = ChartActionBroker()
+
+    def emit(event, payload):
+        assert event == "chart_action"
+        assert broker.respond(payload["action_id"], {
+            "turn_id": payload["turn_id"],
+            "source_view_id": payload["view_id"],
+            "view_id": "fresh-browser-view",
+            "ok": True,
+            "result": {"timeframe": "H4"},
+        })
+
+    response = broker.request({
+        "turn_id": "turn-1", "view_id": "old-view", "operation": "set_view",
+        "payload": {"view": {"timeframe": "H4"}},
+    }, emit, scope_id="chat-1")
+
+    assert response["view_id"] == "fresh-browser-view"
+    assert response["result"]["timeframe"] == "H4"
+
+
+def test_chart_action_broker_allows_index_price_drawing_preview_actions():
+    broker = ChartActionBroker()
+
+    def emit(event, payload):
+        assert event == "chart_action"
+        assert broker.respond(payload["action_id"], {
+            "turn_id": payload["turn_id"],
+            "source_view_id": payload["view_id"],
+            "view_id": "preview-view",
+            "ok": True,
+            "result": {"preview_id": "p1"},
+        })
+
+    response = broker.request({
+        "turn_id": "turn-1", "view_id": "old-view", "operation": "preview_draw_line",
+        "payload": {"preview_id": "p1", "points": [
+            {"index": 98, "price": 3600.0}, {"index": 99, "price": 3600.0},
+        ]},
+    }, emit, scope_id="chat-1")
+
+    assert response["view_id"] == "preview-view"
+    assert response["result"]["preview_id"] == "p1"
 
 
 def test_indicator_views_explain_sequential_family_cap(tmp_path):
@@ -1480,6 +1862,8 @@ def test_system_prompt_contains_the_contract():
     assert "level_forms" in prompt  # condition vocabulary
     assert "level_lookup" in prompt  # truth rule
     assert "Never read a price off the image" in prompt
+    assert "index 0 is the newest loaded candle at the right" in prompt
+    assert "start both short lines on that candle's wick" in prompt
     assert "thesis" in prompt and "proposals" in prompt  # output contract
     assert "mode=propose" in prompt
 
@@ -1487,6 +1871,15 @@ def test_system_prompt_contains_the_contract():
     extended = prompts.build_system_prompt(playbook="Be patient.", extra="Symbol is gold.")
     assert extended.startswith(prompt)
     assert "Be patient." in extended and "Symbol is gold." in extended
+
+
+def test_drawing_prompt_orients_indices_and_anchors_at_source_wicks():
+    prompt = prompts.SYSTEM_PROMPT
+    assert "index 0 is the newest loaded candle at the right" in prompt
+    assert "recent_candles is ordered newest first" in prompt
+    assert "index 9 is the tenth candle back" in prompt
+    assert "use that same candle index" in prompt
+    assert "start both short lines on that candle's wick" in prompt
 
 
 def _knowledge_suffix() -> str:

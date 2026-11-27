@@ -13,7 +13,7 @@ from __future__ import annotations
 import re
 import typing
 from dataclasses import dataclass, field, fields, is_dataclass
-from datetime import datetime
+from datetime import datetime, timezone
 from enum import Enum
 from typing import Any, Dict, List, Optional
 
@@ -265,6 +265,29 @@ class Subscription(Serde):
     note: str = ""
 
 
+@dataclass(frozen=True)
+class Drawing(Serde):
+    """One agent-authored chart annotation.
+
+    Coordinates are exact data coordinates ``(time, price)`` — never pixel
+    estimates — so drawings align pixel-perfectly with candles and detector
+    levels regardless of zoom or scale. ``timeframe`` scopes the drawing: it
+    renders only when the chart is on that timeframe (unless locked in the UI).
+    """
+
+    id: str = ""
+    type: str = ""  # "line" | "box" | "text"
+    timeframe: str = ""
+    points: List[Dict[str, Any]] = field(default_factory=list)
+    text: str = ""
+    style: Dict[str, Any] = field(default_factory=dict)
+    locked: bool = False
+    created_at: Optional[datetime] = None
+    expires_at: Optional[datetime] = None
+    source: str = "agent"
+    reason: str = ""
+
+
 @dataclass
 class Thesis(Serde):
     """The agent's durable read of the market — its memory."""
@@ -366,3 +389,4 @@ class StoreState(Serde):
     proposals: List[Proposal] = field(default_factory=list)
     budget: Budget = field(default_factory=Budget)
     agent: AgentMeta = field(default_factory=AgentMeta)
+    drawings: List[Drawing] = field(default_factory=list)

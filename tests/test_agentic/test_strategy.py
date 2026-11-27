@@ -58,3 +58,29 @@ def test_the_name_is_normalised_and_the_text_is_exact(tmp_path):
     # ".md" requested or not, same result — and the raw file bytes round-trip.
     again = load_strategy(str(tmp_path), "mine")
     assert again.name == "mine" and again.text == "Buy low.\n\nSell high.\n"
+
+
+def test_em02_inside_bar_requires_exact_m15_confirmation_close_entry():
+    from config.settings import STRATEGY_DIR
+    from agentic.prompts import build_system_prompt
+
+    strategy = load_strategy(str(STRATEGY_DIR), "alchemy_mnsr")
+    prompt = build_system_prompt(playbook=strategy.text)
+
+    assert "inside_bar" in prompt and "must be labeled EM02" in prompt
+    assert "exact close of the completed M15 candle" in prompt
+    assert "target was reached before a proposed limit entry filled" in prompt
+    assert "candle_lookup" in prompt and "most extreme wick in the M15 sweep leg" in prompt
+    assert "prioritize H4 as the M15 entry range" in prompt
+    assert "CRT alone" in prompt and "plain 20-candle M15 entry chart" in prompt
+
+
+def test_live_drawing_prompt_maps_candle_lookup_times_to_chart_indices():
+    from agentic.prompts import build_chat_system_prompt
+    from agentic.tools import TOOL_DESCRIPTIONS
+
+    prompt = build_chat_system_prompt()
+
+    assert "oldest-to-newest" in TOOL_DESCRIPTIONS["candle_lookup"]
+    assert "map by timestamp" in TOOL_DESCRIPTIONS["candle_lookup"]
+    assert "never use candle_lookup list positions as chart indices" in prompt

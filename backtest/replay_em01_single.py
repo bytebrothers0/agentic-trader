@@ -61,7 +61,9 @@ def main() -> int:
         max_tokens=65536,
         mode="live",
         message="",
-        families=["crt", "bos", "liquidity"],
+        # Keep the candidate inspection image focused. The model can request
+        # further families in separate views if the CRT trigger needs context.
+        families=["crt"],
         workdir=workdir,
     )
 

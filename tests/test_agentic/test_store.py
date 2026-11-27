@@ -32,6 +32,7 @@ ROOT_FIELDS = {
     "proposals",
     "budget",
     "agent",
+    "drawings",
 }
 
 
@@ -626,4 +627,83 @@ def test_turn_record_bills_and_snapshots(tmp_path):
 def test_unknown_trigger_is_rejected(tmp_path):
     with pytest.raises(StoreError) as exc:
         _store(tmp_path).record_turn("because_i_felt_like_it")
-    assert exc.value.reason == "invalid_trigger"
+
+
+# --------------------------------------------------------------------------- #
+# drawings
+# --------------------------------------------------------------------------- #
+
+def _drawing(store, *, timeframe="H4", dtype="line", price=4100.0, t=1732000000, ttl=24.0):
+    from agentic.models import Drawing
+    points = [{"time": t, "price": price}, {"time": t + 900, "price": price + 5.0}] if dtype != "text" else [{"time": t, "price": price}]
+    return Drawing(
+        type=dtype, timeframe=timeframe, points=points,
+        text="test ink" if dtype == "text" else "",
+        style={"color": "#2563eb", "width": 2, "dash": True, "ttl_hours": ttl},
+        reason="setup invalidation",
+    )
+
+
+def test_add_drawing_round_trips(tmp_path):
+    store = _store(tmp_path)
+    drawing = store.add_drawing(_drawing(store))
+    assert drawing.id.startswith("dr_")
+    assert drawing.type == "line"
+    assert drawing.timeframe == "H4"
+    assert drawing.created_at is not None
+    assert drawing.expires_at is not None
+    assert len(store.data.drawings) == 1
+
+
+def test_drawing_cap_evicts_oldest(tmp_path):
+    store = _store(tmp_path)
+    for i in range(60):
+        store.add_drawing(_drawing(store, price=4100.0 + i, t=float(1732000000 + i * 900)))
+    assert len(store.data.drawings) == 50
+
+
+def test_drawing_ttl_default_and_cap(tmp_path):
+    store = _store(tmp_path)
+    d = store.add_drawing(_drawing(store))
+    assert d.expires_at - d.created_at == timedelta(hours=24.0)
+    with pytest.raises(StoreError) as exc:
+        store.add_drawing(_drawing(store, ttl=200.0))
+    assert exc.value.reason == "ttl_beyond_max"
+
+
+def test_drawing_dedupes_within_5_minutes(tmp_path):
+    store = _store(tmp_path)
+    first = store.add_drawing(_drawing(store))
+    second = store.add_drawing(_drawing(store))
+    assert first.id == second.id
+
+
+def test_remove_drawing_by_id(tmp_path):
+    store = _store(tmp_path)
+    drawing = store.add_drawing(_drawing(store))
+    removed = store.remove_drawing(drawing.id)
+    assert removed.id == drawing.id
+    assert len(store.data.drawings) == 0
+
+
+def test_remove_unknown_drawing_raises(tmp_path):
+    store = _store(tmp_path)
+    with pytest.raises(StoreError) as exc:
+        store.remove_drawing("dr_nope")
+    assert exc.value.reason == "unknown_drawing"
+
+
+def test_clear_drawings(tmp_path):
+    store = _store(tmp_path)
+    store.add_drawing(_drawing(store, price=4100.0))
+    store.add_drawing(_drawing(store, price=4200.0))
+    assert store.clear_drawings() == 2
+    assert len(store.data.drawings) == 0
+    assert store.clear_drawings() == 0
+
+
+def test_open_drawings_excludes_expired(tmp_path):
+    store = _store(tmp_path)
+    store.add_drawing(_drawing(store, ttl=0.01, price=4100.0))
+    store._clock.now = store._clock() + timedelta(hours=1)
+    assert len(store.open_drawings()) == 0

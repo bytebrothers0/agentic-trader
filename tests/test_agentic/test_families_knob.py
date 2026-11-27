@@ -5,12 +5,14 @@ tab (``config/families_state.json`` via ``strategy.families_registry``); the
 enabled set is injected into :class:`AgentLoop` (``families=``) and must restrict
 exactly four things, nothing more:
 
-1. the ``set_view`` tool schema's ``families`` enum the model is shown,
-2. the ``set_view`` handler (disabled families dropped, reported deferred),
-3. every snapshot/render fetch (a persisted view naming a since-disabled
+1. the ``set_view`` tool schema's family selector the model is shown,
+2. the level lookup and pin family selectors,
+3. the ``set_view`` handler (disabled families dropped, reported deferred),
+4. every snapshot/render fetch (a persisted view naming a since-disabled
    family never leaks into a chart),
-4. the system prompt's indicator guide (no definition for a family the agent
+5. the system prompt's indicator guide (no definition for a family the agent
    cannot see).
+6. execution-time family queries (a disabled family cannot be queried or pinned).
 
 Everything here runs on the shared stubs — zero API spend, no MT5, no network.
 """
@@ -65,6 +67,93 @@ def test_no_knob_keeps_the_shipped_schema_untouched(tmp_path):
     assert schema["parameters"]["properties"]["families"]["items"]["enum"] == list(
         KNOWN_FAMILIES
     )
+
+
+def test_zero_enabled_families_are_not_exposed_in_tool_schemas(tmp_path):
+    clock = FakeClock(at(8, 0))
+    reg = _registry(tmp_path, clock, enabled=[])
+    schemas = {schema["name"]: schema for schema in reg.schemas()}
+
+    assert "families" not in schemas["set_view"]["parameters"]["properties"]
+    assert "family" not in schemas["level_lookup"]["parameters"]["properties"]
+    assert "family" not in schemas["add_pin"]["parameters"]["properties"]
+
+
+def test_zero_enabled_set_view_result_hides_indicator_controls(tmp_path):
+    clock = FakeClock(at(8, 0))
+    reg = _registry(tmp_path, clock, enabled=[])
+    res = reg.execute(ToolCall(name="set_view", arguments={
+        "symbol": "XAUUSDm", "timeframe": "D1", "bars": 100,
+    }))
+
+    assert res.ok
+    assert not {"families", "status_filter", "families_deferred"}.intersection(res.result)
+
+
+def test_disabled_family_lookup_and_pin_are_refused(tmp_path):
+    clock = FakeClock(at(8, 0))
+    reg = _registry(tmp_path, clock, enabled=[])
+
+    lookup = reg.execute(ToolCall(name="level_lookup", arguments={
+        "family": "sr", "timeframe": "D1",
+    }))
+    pin = reg.execute(ToolCall(name="add_pin", arguments={
+        "family": "fvg", "price": 4150.0, "timeframe": "D1",
+    }))
+
+    assert not lookup.ok and "unavailable" in lookup.error
+    assert not pin.ok and "unavailable" in pin.error
+
+
+def test_enabled_family_filter_applies_to_all_family_selectors(tmp_path):
+    clock = FakeClock(at(8, 0))
+    reg = _registry(tmp_path, clock, enabled=["sr"])
+    schemas = {schema["name"]: schema for schema in reg.schemas()}
+    props = {name: schema["parameters"]["properties"] for name, schema in schemas.items()}
+
+    assert props["set_view"]["families"]["items"]["enum"] == ["sr"]
+    assert props["level_lookup"]["family"]["enum"] == ["sr"]
+    assert props["add_pin"]["family"]["enum"] == ["sr"]
+
+
+def test_disabled_families_are_hidden_from_empty_settings_prompts():
+    chat = prompts.build_chat_system_prompt(enabled_families=[])
+    watcher = prompts.build_system_prompt(enabled_families=[])
+
+    assert "set_view chooses what you look at (symbol, timeframe, families" not in chat
+    assert "indicator family" not in chat.lower()
+    assert "Project-specific indicator guide" not in watcher
+    assert "indicator chart" not in watcher
+    assert "indicator-based claims" not in watcher
+    assert "Required Alchemist MSNR/MNSR workflow" not in watcher
+    assert "level_forms" not in chat.lower()
+    assert "level_forms" not in watcher.lower()
+    assert "condition vocabulary" not in chat.lower()
+    assert "condition vocabulary" not in watcher.lower()
+    assert "fvg/ob" not in chat.lower()
+
+
+def test_watch_schema_only_exposes_non_indicator_conditions_when_all_disabled(tmp_path):
+    clock = FakeClock(at(8, 0))
+    reg = _registry(tmp_path, clock, enabled=[])
+    schema = next(s for s in reg.schemas() if s["name"] == "add_watch")
+    conditions = schema["parameters"]["properties"]["condition"]["enum"]
+
+    assert set(conditions) == {
+        "price_crosses", "price_enters_zone", "range_expands",
+        "session_opens", "session_closes", "time_reached",
+    }
+
+
+def test_disabled_indicator_watch_condition_is_refused_at_execution(tmp_path):
+    clock = FakeClock(at(8, 0))
+    reg = _registry(tmp_path, clock, enabled=[])
+    result = reg.execute(ToolCall(name="add_watch", arguments={
+        "condition": "level_forms", "params": {"family": "sr"},
+    }))
+
+    assert not result.ok
+    assert "unavailable" in result.error
 
 
 # --------------------------------------------------------------------------- #

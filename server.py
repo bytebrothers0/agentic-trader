@@ -53,6 +53,7 @@ from config.settings import (
     STRATEGY_DIR, STRATEGY_ACTIVE,
 )
 from agent_service import AgentConfig, AgentService
+from agentic._time import as_aware
 from agentic.llm import DEFAULT_MODEL as AGENT_DEFAULT_MODEL
 from agentic.store import MAX_OFFSET, MIN_BARS
 
@@ -305,6 +306,33 @@ def get_symbols():
         return {"symbols": ["XAUUSDm", "USDJPYm", "EURUSDm", "GBPUSDm", "BTCUSDm"]}
 
 
+def _finite_float(value, default: float = 0.0) -> float:
+    """Return a JSON-safe finite float: NaN/inf/None become ``default``."""
+    try:
+        v = float(value)
+    except (TypeError, ValueError):
+        return default
+    import math
+    if not math.isfinite(v):
+        return default
+    return v
+
+
+def _finite_int(value, default: int = 0) -> int:
+    """Return a JSON-safe finite int: NaN/inf/None become ``default``."""
+    try:
+        f = float(value)
+    except (TypeError, ValueError):
+        return default
+    import math
+    if not math.isfinite(f):
+        return default
+    try:
+        return int(f)
+    except (TypeError, ValueError, OverflowError):
+        return default
+
+
 @app.get("/api/candles")
 def get_candles(
     symbol: str = Query("XAUUSD"),
@@ -319,20 +347,23 @@ def get_candles(
     ``offset`` (bars) skips back from the newest bar before the window begins —
     the same offset the agent's ``view.offset`` uses to render a past window.
     ``offset=0`` is the latest window and is unchanged from before.
+
+    All numeric values are sanitized so NaN/inf never reach the chart (Lightweight
+    Charts throws ``Value is null`` when `setData()` receives non-finite values).
     """
     try:
         loader = get_loader(symbol)
         df = loader.fetch_timeframe(timeframe.upper(), count=bars, start=offset)
-        
+
         candles = []
         for idx, row in df.iterrows():
             candles.append({
-                "time": int(row["time"]),
-                "open": float(row["open"]),
-                "high": float(row["high"]),
-                "low": float(row["low"]),
-                "close": float(row["close"]),
-                "volume": float(row["volume"])
+                "time": _finite_int(row["time"]),
+                "open": _finite_float(row["open"]),
+                "high": _finite_float(row["high"]),
+                "low": _finite_float(row["low"]),
+                "close": _finite_float(row["close"]),
+                "volume": _finite_float(row["volume"]),
             })
 
         return {
@@ -340,7 +371,7 @@ def get_candles(
             "timeframe": timeframe.upper(),
             "count": len(candles),
             "offset": offset,
-            "candles": candles
+            "candles": candles,
         }
     except InsufficientHistory as e:
         # A window the feed does not hold is the client's request to fix, not a
@@ -1033,6 +1064,99 @@ async def get_agent_events(request: Request, after: int = Query(0, ge=0)):
     )
 
 
+@app.get("/api/agent/drawings")
+def list_agent_drawings(timeframe: Optional[str] = Query(None)):
+    """List active agent drawings, optionally filtered by timeframe."""
+    try:
+        service = get_agent_service()
+        drawings = [d.to_dict() for d in service.store.open_drawings()]
+        if timeframe:
+            drawings = [d for d in drawings if d.get("timeframe") == timeframe]
+        return {"drawings": drawings}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.post("/api/agent/drawings/lock")
+def set_agent_drawing_lock(
+    locked: bool = Query(...),
+    drawing_id: Optional[str] = Query(None),
+):
+    """Lock one drawing, or all active agent drawings, across timeframes."""
+    try:
+        service = get_agent_service()
+        changed = service.store.set_drawing_lock(bool(locked), drawing_id=drawing_id)
+        data = {
+            "drawing_id": drawing_id,
+            "locked": bool(locked),
+            "drawings": [drawing.to_dict() for drawing in changed],
+        }
+        service.emit_activity("drawing_lock_changed", data)
+        return {"ok": True, **data}
+    except Exception as e:
+        status = 404 if getattr(e, "reason", "") == "unknown_drawing" else 500
+        raise HTTPException(status_code=status, detail=str(e))
+
+
+@app.post("/api/agent/drawings")
+def create_agent_drawing(
+    drawing_type: str = Query(""),
+    timeframe: str = Query(""),
+    points: str = Query(""),
+    text: str = Query(""),
+    style: str = Query(""),
+    reason: str = Query(""),
+    ttl_hours: Optional[float] = Query(None),
+):
+    """Create an agent drawing (agent-only path; human drawing is deferred)."""
+    try:
+        import json as _json
+        service = get_agent_service()
+        from agentic.models import Drawing
+        parsed_points = _json.loads(points) if points else []
+        parsed_style = _json.loads(style) if style else {}
+        drawing = Drawing(
+            type=drawing_type,
+            timeframe=timeframe,
+            points=parsed_points,
+            text=text,
+            style=parsed_style,
+            reason=reason,
+        )
+        created = service.store.add_drawing(drawing, now=as_aware(service._clock()))
+        service.emit_activity(
+            "drawing_created",
+            {"drawing": created.to_dict(), "drawing_id": created.id},
+        )
+        return {"ok": True, "drawing": created.to_dict()}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.delete("/api/agent/drawings/{drawing_id}")
+def remove_agent_drawing(drawing_id: str):
+    """Remove an agent drawing by id."""
+    try:
+        service = get_agent_service()
+        service.store.remove_drawing(drawing_id)
+        service.emit_activity("drawing_removed", {"drawing_id": drawing_id})
+        return {"ok": True, "drawing_id": drawing_id}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.delete("/api/agent/drawings")
+def clear_agent_drawings():
+    """Remove all agent drawings."""
+    try:
+        service = get_agent_service()
+        count = service.store.clear_drawings()
+        service.emit_activity("drawings_cleared", {"count": count})
+        return {"ok": True, "removed": count}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
 @app.get("/api/agent/turns")
 def get_agent_turns(limit: int = Query(50, ge=1, le=500)):
     """The append-only turn log, newest first."""
@@ -1134,7 +1258,7 @@ def agent_resume_run():
 
 
 @app.post("/api/agent/chat")
-def agent_chat(message: str = Query("")):
+def agent_chat(message: str = Query(""), chart_view_id: str = Query("")):
     """A free-form chat turn, streamed as Server-Sent Events.
 
     The body is a live progress stream — ``start``, then the loop's
@@ -1150,7 +1274,7 @@ def agent_chat(message: str = Query("")):
 
     def sse():
         yield ": chat stream open\n\n"
-        for event, data in service.chat_stream(message):
+        for event, data in service.chat_stream(message, chart_view_id=chart_view_id):
             payload = json.dumps(data, ensure_ascii=False, default=str)
             yield f"event: {event}\ndata: {payload}\n\n"
         yield ": chat stream closed\n\n"
@@ -1164,6 +1288,43 @@ def agent_chat(message: str = Query("")):
             "X-Accel-Buffering": "no",
         },
     )
+
+
+@app.post("/api/agent/chart/action/{action_id}")
+async def agent_chart_action_response(action_id: str, request: Request):
+    """Accept the matching browser result for an active chat chart action."""
+    from agentic.chart_control import ChartActionError, MAX_RESULT_BYTES
+
+    origin = request.headers.get("origin", "").rstrip("/")
+    expected_origin = f"{request.url.scheme}://{request.url.netloc}".rstrip("/")
+    if not origin or origin != expected_origin:
+        raise HTTPException(status_code=403, detail="chart action response must be same-origin")
+
+    content_length = request.headers.get("content-length", "")
+    try:
+        if content_length and int(content_length) > MAX_RESULT_BYTES + 4096:
+            raise HTTPException(status_code=413, detail="chart action response is too large")
+    except ValueError:
+        raise HTTPException(status_code=400, detail="invalid content-length")
+    raw = await request.body()
+    if len(raw) > MAX_RESULT_BYTES + 4096:
+        raise HTTPException(status_code=413, detail="chart action response is too large")
+    try:
+        response = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        raise HTTPException(status_code=400, detail="chart action response must be JSON")
+    if not isinstance(response, dict):
+        raise HTTPException(status_code=400, detail="chart action response must be an object")
+    try:
+        service = get_agent_service()
+        accepted = service.respond_chart_action(action_id, response)
+    except ChartActionError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+    if not accepted:
+        raise HTTPException(status_code=404, detail="chart action is no longer pending")
+    return {"ok": True}
 
 
 @app.get("/api/agent/chat/history")
@@ -1251,15 +1412,29 @@ def get_settings_families():
 
 @app.post("/api/settings/families/{family_id}")
 def toggle_settings_family(family_id: str, enabled: bool = Query(True)):
-    """Enable/disable one indicator family for the agent (persists to config/).
-
-    Nothing else needs to happen at toggle time: the agent reads the enabled
-    set fresh at every turn start, so the change applies on the next turn with
-    no restart.
-    """
     try:
         from strategy.families_registry import set_enabled
         return {"ok": True, "families": set_enabled(family_id, enabled)}
+    except KeyError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.get("/api/settings/drawing-tools")
+def get_settings_drawing_tools():
+    try:
+        from strategy.drawing_tools_registry import list_drawing_tools
+        return {"tools": list_drawing_tools()}
+    except Exception:
+        return {"tools": []}
+
+
+@app.post("/api/settings/drawing-tools/{tool_id}")
+def toggle_settings_drawing_tool(tool_id: str, enabled: bool = Query(True)):
+    try:
+        from strategy.drawing_tools_registry import set_drawing_tool_enabled
+        return {"ok": True, "tools": set_drawing_tool_enabled(tool_id, enabled)}
     except KeyError as e:
         raise HTTPException(status_code=404, detail=str(e))
     except Exception as e:
@@ -1555,6 +1730,15 @@ def _read_journal_csv(journal: str):
              "expired": expired,
              "total_R": round(sum(t["R"] for t in trades), 2)}
     return trades, stats
+
+
+@app.get("/agenticdashboard")
+def read_agentic_dashboard():
+    """Agentic drawing dashboard page."""
+    path = os.path.join(static_dir, "agenticdashboard.html")
+    if os.path.exists(path):
+        return FileResponse(path)
+    raise HTTPException(status_code=404, detail="Agentic dashboard not found.")
 
 
 @app.get("/backtest")

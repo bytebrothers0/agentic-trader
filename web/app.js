@@ -59,15 +59,38 @@ document.addEventListener("DOMContentLoaded", () => {
     priceLines: [],
     customRaySeries: [], // Array of lineSeries used for finite bounded rays
     chartLabels: [], // HTML overlay tags pinned to line midpoints / right ends
+    agentDrawings: [], // Agent-authored annotations {id, type, timeframe, points, style, text, reason}
+    agentDrawingPreviews: [], // transient chart-tool previews, independent of persisted drawing polls
+    agentDrawingLock: false, // when true, drawings from other timeframes stay visible
   };
 
   // Bars per timeframe: intraday needs more bars to cover the same past.
   const TF_BARS = {
-    MN1: 300, MN: 300, W1: 300, D1: 300,
+    MN1: 300, MN: 300, W1: 300, D1: 100,
     H4: 500, H2: 500, H1: 500,
     M15: 800, M30: 800, M45: 800, M5: 1000, M3: 1000, M1: 1000,
   };
   const tfBars = () => TF_BARS[state.timeframe] || 300;
+
+  // Initial candle density for the agentic chart. Keep the larger data window
+  // above for exact OHLC/index lookups, but show a readable recent slice by
+  // default. Faster timeframes get a modestly wider context window.
+  const AGENT_VISIBLE_BARS = {
+    MN1: 80, MN: 80, W1: 100, D1: 100,
+    H4: 120, H2: 140, H1: 160,
+    M45: 180, M30: 180, M15: 180,
+    M5: 200, M3: 200, M1: 200,
+  };
+  const agentVisibleBars = () => AGENT_VISIBLE_BARS[state.timeframe] || 120;
+  const applyAgentDefaultTimeRange = (count) => {
+    const visibleBars = Math.min(count, agentVisibleBars());
+    const rightGridMargin = visibleBars * 3 / 10;
+    chart.timeScale().applyOptions({ rightOffset: rightGridMargin });
+    chart.timeScale().setVisibleLogicalRange({
+      from: Math.max(-1, count - visibleBars),
+      to: count - 1 + rightGridMargin,
+    });
+  };
 
   let refreshSequence = 0;
   let activeRefreshController = null;
@@ -161,8 +184,14 @@ document.addEventListener("DOMContentLoaded", () => {
   const overlayTF = document.getElementById("overlayTF");
   const overlayActiveCount = document.getElementById("overlayActiveCount");
   const levelsTableBody = document.getElementById("levelsTableBody");
-  const chartContainer = document.getElementById("tvChartContainer");
-  const labelLayer = document.getElementById("chartLabelLayer");
+  const chartContainer =
+    document.getElementById("tvChartContainer") ||
+    document.getElementById("agentChartContainer");
+  const labelLayer =
+    document.getElementById("chartLabelLayer") ||
+    document.getElementById("labelLayer");
+  const agentChartViewport = document.getElementById("agentChartViewport");
+  const agentChartSurface = document.getElementById("agentChartSurface");
 
   // Account & Positions elements
   const accEquity = document.getElementById("accEquity");
@@ -170,62 +199,126 @@ document.addEventListener("DOMContentLoaded", () => {
   const positionsTableBody = document.getElementById("positionsTableBody");
 
   // Initialize TradingView Lightweight Chart
+  // The agentic dashboard (/agenticdashboard) portrays a light, indicator-style
+  // chart to match the reference renders; the main dashboard keeps the dark
+  // theme. Scope this strictly to the agentic page so the main UI is untouched.
+  const isAgenticPage = !!document.getElementById("agentChartContainer");
+  const chartBg = isAgenticPage ? "#ffffff" : "#121418";
+  const chartText = isAgenticPage ? "#111827" : "#9aa5b5";
+  const chartGrid = isAgenticPage ? "#e5e7eb" : "#1e222b";
+  const chartScale = isAgenticPage ? "#e5e7eb" : "#2b313d";
+  const candleUp = isAgenticPage ? "#ffffff" : "#089981";
+  const candleDown = isAgenticPage ? "#000000" : "#f23645";
+  let agentExplicitPriceRange = null;
+
   const chart = LightweightCharts.createChart(chartContainer, {
     layout: {
-      background: { color: "#121418" },
-      textColor: "#9aa5b5",
+      background: { color: chartBg },
+      textColor: chartText,
       fontFamily: "'Inter', -apple-system, sans-serif",
       fontSize: 11,
     },
     grid: {
-      vertLines: { color: "#1e222b", style: 2 },
-      horzLines: { color: "#1e222b", style: 2 },
+      vertLines: { color: chartGrid, style: 2 },
+      horzLines: { color: chartGrid, style: 2 },
     },
     crosshair: {
       mode: LightweightCharts.CrosshairMode.Normal,
       vertLine: {
-        color: "#00e5ff",
+        color: isAgenticPage ? "rgba(0,0,0,0)" : "#00e5ff",
+        visible: !isAgenticPage,
         width: 1,
         style: 3,
-        labelBackgroundColor: "#00e5ff",
+        labelVisible: !isAgenticPage,
+        labelBackgroundColor: isAgenticPage ? "#000000" : "#00e5ff",
       },
       horzLine: {
-        color: "#00e5ff",
+        color: isAgenticPage ? "rgba(0,0,0,0)" : "#00e5ff",
+        visible: !isAgenticPage,
         width: 1,
         style: 3,
-        labelBackgroundColor: "#00e5ff",
+        labelVisible: !isAgenticPage,
+        labelBackgroundColor: isAgenticPage ? "#000000" : "#00e5ff",
       },
     },
     rightPriceScale: {
-      borderColor: "#2b313d",
+      borderColor: chartScale,
       autoScale: true,
       scaleMargins: {
-        top: 0.1,
-        bottom: 0.1,
+        top: isAgenticPage ? (1 / 25) : 0.1,
+        bottom: isAgenticPage ? (5 / 25) : 0.1,
       },
     },
     timeScale: {
-      borderColor: "#2b313d",
+      borderColor: chartScale,
       timeVisible: true,
       secondsVisible: false,
-      rightOffset: 3,
+      rightOffset: isAgenticPage ? 0 : 3,
     },
   });
 
   const candleSeries = chart.addCandlestickSeries({
-    upColor: "#089981",
-    downColor: "#f23645",
-    borderVisible: false,
-    wickUpColor: "#089981",
-    wickDownColor: "#f23645",
+    upColor: candleUp,
+    downColor: candleDown,
+    borderVisible: true,
+    borderUpColor: isAgenticPage ? "#000000" : candleUp,
+    borderDownColor: isAgenticPage ? "#000000" : candleDown,
+    priceLineColor: isAgenticPage ? "#000000" : candleUp,
+    wickUpColor: isAgenticPage ? "#000000" : candleUp,
+    wickDownColor: candleDown,
+    autoscaleInfoProvider: original => {
+      if (isAgenticPage && agentExplicitPriceRange) {
+        return {
+          priceRange: { minValue: agentExplicitPriceRange.low, maxValue: agentExplicitPriceRange.high },
+          margins: { above: 0, below: 0 },
+        };
+      }
+      return original();
+    },
   });
 
   const lineSeries = chart.addLineSeries({
-    color: "#00e5ff",
+    color: isAgenticPage ? "#000000" : "#00e5ff",
     lineWidth: 2,
+    autoscaleInfoProvider: original => {
+      if (isAgenticPage && agentExplicitPriceRange) {
+        return { priceRange: { minValue: agentExplicitPriceRange.low, maxValue: agentExplicitPriceRange.high }, margins: { above: 0, below: 0 } };
+      }
+      return original();
+    },
     crosshairMarkerVisible: true,
+    crosshairMarkerBackgroundColor: isAgenticPage ? "#000000" : "#00e5ff",
+    crosshairMarkerBorderColor: isAgenticPage ? "#000000" : "#00e5ff",
     visible: false,
   });
+  const turningPointSeries = chart.addLineSeries({
+    color: isAgenticPage ? "#000000" : "#00e5ff",
+    lineVisible: false,
+    lineWidth: 1,
+    pointMarkersVisible: true,
+    pointMarkersRadius: 3,
+    crosshairMarkerVisible: false,
+    priceLineVisible: false,
+    lastValueVisible: false,
+    visible: false,
+  });
+  const activeChartSeries = () => state.chartType === "line" ? lineSeries : candleSeries;
+  const resetAgentPriceRange = () => {
+    if (!isAgenticPage) return;
+    agentExplicitPriceRange = null;
+    chart.applyOptions({ rightPriceScale: { autoScale: true, scaleMargins: { top: 1 / 25, bottom: 5 / 25 } } });
+    if (state.candles.length) candleSeries.setData(state.candles);
+  };
+  const setAgentPriceRange = (low, high, visibleRangeOverride = null) => {
+    if (!isAgenticPage || !state.candles.length || !Number.isFinite(low) || !Number.isFinite(high) || low >= high) {
+      throw new Error("price range is invalid");
+    }
+    const visible = visibleRangeOverride || chart.timeScale().getVisibleLogicalRange();
+    agentExplicitPriceRange = { low, high };
+    chart.applyOptions({ rightPriceScale: { autoScale: true, scaleMargins: { top: 0, bottom: 0 } } });
+    candleSeries.setData(state.candles);
+    if (visible) chart.timeScale().setVisibleLogicalRange(visible);
+  };
 
   function setConnectionStatus(kind, label, title) {
     if (!connectionStatus) return;
@@ -243,6 +336,24 @@ document.addEventListener("DOMContentLoaded", () => {
 
     candleSeries.applyOptions({ visible: showCandles });
     lineSeries.applyOptions({ visible: showLine });
+    turningPointSeries.applyOptions({ visible: isAgenticPage && showLine });
+  }
+
+  function confirmedLineTurns(candles = state.candles) {
+    const turns = [];
+    // Require a full candle after the candidate. The final loaded candle may
+    // still be forming, so it cannot confirm the preceding turn.
+    for (let i = 1; i < candles.length - 2; i++) {
+      const previous = Number(candles[i - 1].close);
+      const value = Number(candles[i].close);
+      const next = Number(candles[i + 1].close);
+      if (value > previous && value >= next) {
+        turns.push({ index: candles.length - 1 - i, time: candles[i].time, price: value, kind: "high" });
+      } else if (value < previous && value <= next) {
+        turns.push({ index: candles.length - 1 - i, time: candles[i].time, price: value, kind: "low" });
+      }
+    }
+    return turns;
   }
 
   // =========================================================================
@@ -253,13 +364,17 @@ document.addEventListener("DOMContentLoaded", () => {
   // Label: { tBar, price, text, cls, align: 'mid' | 'right' }
   // =========================================================================
 
-  function pushLabel(tBar, price, text, cls, align) {
-    state.chartLabels.push({ tBar, price, text, cls: cls || "", align: align || "mid" });
+  function pushLabel(tBar, price, text, cls, align, fontSize, color, opacity) {
+    state.chartLabels.push({ tBar, price, text, cls: cls || "", align: align || "mid", fontSize, color, opacity });
   }
 
   function clearLabels() {
     state.chartLabels = [];
-    if (labelLayer) labelLayer.innerHTML = "";
+    if (labelLayer) {
+      if (agentDrawingSvg && agentDrawingSvg.parentElement === labelLayer) agentDrawingSvg.remove();
+      labelLayer.innerHTML = "";
+      if (agentDrawingSvg) labelLayer.appendChild(agentDrawingSvg);
+    }
   }
 
   // Nearest candle at or before a timestamp (mid-segment anchors must be real bars).
@@ -275,47 +390,137 @@ document.addEventListener("DOMContentLoaded", () => {
     return best;
   }
 
+  function timeToChartCoordinate(ts) {
+    const target = Number(ts);
+    if (!Number.isFinite(target) || !state.candles || !state.candles.length) return null;
+    try {
+      const exact = chart.timeScale().timeToCoordinate(target);
+      if (exact != null) return exact;
+    } catch (_) {}
+    const candles = state.candles;
+    let lo = 0, hi = candles.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (candles[mid].time < target) lo = mid + 1;
+      else hi = mid;
+    }
+    const left = Math.max(0, Math.min(candles.length - 1, lo - 1));
+    const right = Math.max(0, Math.min(candles.length - 1, lo));
+    if (left === right) {
+      const neighbor = left === 0 ? 1 : left - 1;
+      if (!candles[neighbor]) return null;
+      const x0 = chart.timeScale().timeToCoordinate(candles[left].time);
+      const x1 = chart.timeScale().timeToCoordinate(candles[neighbor].time);
+      if (x0 == null || x1 == null || candles[left].time === candles[neighbor].time) return x0;
+      return x0 + (target - candles[left].time) * (x0 - x1) / (candles[left].time - candles[neighbor].time);
+    }
+    const x0 = chart.timeScale().timeToCoordinate(candles[left].time);
+    const x1 = chart.timeScale().timeToCoordinate(candles[right].time);
+    if (x0 == null || x1 == null || candles[right].time === candles[left].time) return null;
+    return x0 + (target - candles[left].time) * (x1 - x0) / (candles[right].time - candles[left].time);
+  }
+
   function renderOverlayLabels() {
     if (!labelLayer || !state.candles || state.candles.length === 0) return;
     // Rebuild DOM only when the label set changed (flag set by renderers).
     if (!renderOverlayLabels._dirty) {
       // Still re-pin positions on view change using existing nodes.
-      const nodes = labelLayer.children;
+      const nodes = labelLayer.querySelectorAll(".chart-tag");
       for (let i = 0; i < nodes.length && i < state.chartLabels.length; i++) {
         pinLabelNode(nodes[i], state.chartLabels[i]);
       }
+      resolveAgentLabelCollisions();
       return;
     }
     renderOverlayLabels._dirty = false;
+    if (agentDrawingSvg && agentDrawingSvg.parentElement === labelLayer) agentDrawingSvg.remove();
     labelLayer.innerHTML = "";
+    if (agentDrawingSvg) labelLayer.appendChild(agentDrawingSvg);
     const frag = document.createDocumentFragment();
     state.chartLabels.forEach((lb) => {
       const el = document.createElement("div");
       el.className = ("chart-tag" + (lb.align === "right" ? " tag-right" : "") + " " + lb.cls).trim();
       el.textContent = lb.text;
+      if (lb.fontSize) el.style.fontSize = `${lb.fontSize}px`;
+      if (lb.color) el.style.color = lb.color;
+      if (lb.opacity != null) el.style.opacity = String(lb.opacity);
       frag.appendChild(el);
       pinLabelNode(el, lb);
     });
     labelLayer.appendChild(frag);
+    // Measure after insertion so edge labels can stay inside the plot bounds.
+    const labelNodes = labelLayer.querySelectorAll(".chart-tag");
+    for (let i = 0; i < labelNodes.length && i < state.chartLabels.length; i++) {
+      pinLabelNode(labelNodes[i], state.chartLabels[i]);
+    }
+    resolveAgentLabelCollisions();
   }
 
   function pinLabelNode(el, lb) {
     let x = null;
     try {
-      x = chart.timeScale().timeToCoordinate(lb.tBar);
+      x = timeToChartCoordinate(lb.tBar);
     } catch (e) { x = null; }
     let y = null;
     try {
-      y = candleSeries.priceToCoordinate(lb.price);
+      y = activeChartSeries().priceToCoordinate(lb.price);
     } catch (e) { y = null; }
     if (x === null || x === undefined || y === null || y === undefined) {
       el.style.display = "none";
       return;
     }
+    // Historical anchors can map well outside the currently visible chart.
+    // Keep their HTML labels clipped to the plot just as the canvas series are.
+    if (isAgenticPage && (x < 0 || x > chart.timeScale().width() || y < 0 || y > chartContainer.clientHeight)) {
+      el.style.display = "none";
+      return;
+    }
     el.style.display = "block";
-    el.style.transform = lb.align === "right"
-      ? `translate(${x + 8}px, ${y}px) translateY(-50%)`
-      : `translate(${x}px, ${y}px) translate(-50%, -50%)`;
+    let anchorX = x;
+    if (isAgenticPage && el.offsetWidth > 0) {
+      const margin = el.offsetWidth / 2 + 3;
+      anchorX = Math.max(margin, Math.min(chart.timeScale().width() - margin, x));
+    }
+    if (lb.align === "along-line" && lb.lineA && lb.lineB) {
+      const x1 = timeToChartCoordinate(lb.lineA.time), x2 = timeToChartCoordinate(lb.lineB.time);
+      const y1 = activeChartSeries().priceToCoordinate(lb.lineA.price), y2 = activeChartSeries().priceToCoordinate(lb.lineB.price);
+      if ([x1, x2, y1, y2].every(Number.isFinite)) {
+        let angle = Math.atan2(y2 - y1, x2 - x1) * 180 / Math.PI;
+        if (angle > 90) angle -= 180;
+        if (angle < -90) angle += 180;
+        el.style.transform = `translate(${anchorX}px, ${y}px) translate(-50%, -50%) rotate(${angle}deg)`;
+        return;
+      }
+    }
+    el.style.transform = lb.align === "inside-right"
+      ? `translate(${x}px, ${y}px) translate(-100%, -50%)`
+      : lb.align === "right"
+      ? `translate(${anchorX + 8}px, ${y + Number(el.dataset.agentOffsetY || 0)}px) translateY(-50%)`
+      : lb.align === "above"
+        ? `translate(${anchorX}px, ${y + Number(el.dataset.agentOffsetY || 0)}px) translate(-50%, -100%)`
+        : `translate(${anchorX}px, ${y + Number(el.dataset.agentOffsetY || 0)}px) translate(-50%, -50%)`;
+  }
+
+  function resolveAgentLabelCollisions() {
+    if (!isAgenticPage || !labelLayer) return;
+    const allLabels = Array.from(labelLayer.querySelectorAll(".chart-tag"));
+    const placed = [];
+    allLabels.forEach((el, index) => {
+      if (!el.classList.contains("agent-line-text") && !el.classList.contains("agent-box-text")) return;
+      const lb = state.chartLabels[index];
+      if (!lb) return;
+      let offset = 0;
+      for (let attempt = 0; attempt < 12; attempt++) {
+        el.dataset.agentOffsetY = String(offset);
+        pinLabelNode(el, lb);
+        const box = el.getBoundingClientRect();
+        if (!placed.some((other) => box.left < other.right && box.right > other.left && box.top < other.bottom && box.bottom > other.top)) break;
+        offset -= box.height + 2;
+      }
+      const finalBox = el.getBoundingClientRect();
+      if (finalBox.top < labelLayer.getBoundingClientRect().top) el.style.display = "none";
+      else placed.push(finalBox);
+    });
   }
 
   function markLabelsDirty() {
@@ -324,13 +529,604 @@ document.addEventListener("DOMContentLoaded", () => {
 
   // Re-pin HTML labels on every pan/zoom (positions depend on the view).
   try {
-    chart.timeScale().subscribeVisibleLogicalRangeChange(() => renderOverlayLabels());
+    chart.timeScale().subscribeVisibleLogicalRangeChange(() => {
+      renderOverlayLabels();
+      if (isAgenticPage) renderAgentDrawings();
+    });
   } catch (e) {}
 
-  window.addEventListener("resize", () => {
+  const AGENT_CHART_WIDTH = 1536;
+  const AGENT_CHART_HEIGHT = 864;
+  let agentChartViewId = (window.crypto && crypto.randomUUID) ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`;
+  const tagAgentChartAxisCanvases = () => {
+    if (!isAgenticPage) return;
+    chartContainer.querySelectorAll("canvas").forEach((canvas) => {
+      const priceAxis = canvas.clientWidth <= 80 && canvas.clientHeight > 100;
+      const timeAxis = canvas.clientHeight <= 80 && canvas.clientWidth > 100;
+      canvas.classList.toggle("agent-price-axis-canvas", priceAxis);
+      canvas.classList.toggle("agent-time-axis-canvas", timeAxis);
+    });
+  };
+  function resizeAgentChartFrame() {
+    if (isAgenticPage && agentChartViewport && agentChartSurface) {
+      const scale = Math.min(agentChartViewport.clientWidth / AGENT_CHART_WIDTH, agentChartViewport.clientHeight / AGENT_CHART_HEIGHT);
+      agentChartSurface.style.transform = `scale(${scale || 1})`;
+      chart.resize(AGENT_CHART_WIDTH, AGENT_CHART_HEIGHT);
+      tagAgentChartAxisCanvases();
+      return;
+    }
     chart.resize(chartContainer.clientWidth, chartContainer.clientHeight);
-  });
-  chart.resize(chartContainer.clientWidth, chartContainer.clientHeight);
+  }
+  window.addEventListener("resize", resizeAgentChartFrame);
+  resizeAgentChartFrame();
+
+  if (isAgenticPage) {
+    const nextViewId = () => (window.crypto && crypto.randomUUID) ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`;
+    chart.timeScale().subscribeVisibleLogicalRangeChange(() => { agentChartViewId = nextViewId(); });
+    if (labelLayer) {
+      labelLayer.style.overflow = "hidden";
+      labelLayer.style.contain = "layout paint";
+    }
+    if (agentChartSurface) {
+      agentChartSurface.style.overflow = "hidden";
+      agentChartSurface.style.contain = "layout paint";
+    }
+    const pointFromPixel = (point) => {
+      const x = Number(point && point.x), y = Number(point && point.y);
+      if (!Number.isFinite(x) || !Number.isFinite(y) || x < 0 || y < 0 || x >= AGENT_CHART_WIDTH || y >= AGENT_CHART_HEIGHT) throw new Error("point is outside the chart screenshot");
+      const logical = chart.timeScale().coordinateToLogical(x);
+      const price = activeChartSeries().coordinateToPrice(y);
+      if (logical == null || price == null || !Number.isFinite(Number(price))) throw new Error("point does not map to visible chart data");
+      const candles = state.candles || [];
+      const barIndex = Math.max(0, Math.min(candles.length - 1, Math.round(logical)));
+      const index = candles.length - 1 - barIndex;
+      const candle = candles[barIndex];
+      if (!candle) throw new Error("chart has no candle at that point");
+      return { time: candle.time, price: Number(price) };
+    };
+    let agentCrosshairPixel = null;
+    const chartPlotHeight = () => {
+      const canvas = Array.from(chartContainer.querySelectorAll("canvas"))
+        .filter(item => item.width > AGENT_CHART_WIDTH / 2 && item.height > AGENT_CHART_HEIGHT / 2)
+        .sort((a, b) => a.height - b.height)[0];
+      if (!canvas || !canvas.width) return Math.max(1, chartContainer.clientHeight - 28);
+      return canvas.height * chart.timeScale().width() / canvas.width;
+    };
+    const agentCrosshairVertical = document.createElement("div");
+    const agentCrosshairHorizontal = document.createElement("div");
+    Object.assign(agentCrosshairVertical.style, {
+      position: "absolute", top: "0", width: "0", borderLeft: "1px dashed #111111",
+      opacity: "0.8", pointerEvents: "none", zIndex: "11", display: "none",
+    });
+    Object.assign(agentCrosshairHorizontal.style, {
+      position: "absolute", left: "0", height: "0", borderTop: "1px dashed #111111",
+      opacity: "0.8", pointerEvents: "none", zIndex: "11", display: "none",
+    });
+    agentChartSurface.appendChild(agentCrosshairVertical);
+    agentChartSurface.appendChild(agentCrosshairHorizontal);
+    const setAgentCrosshairPixel = (x, y) => {
+      agentCrosshairPixel = { x, y };
+      agentCrosshairVertical.style.left = `${x}px`;
+      agentCrosshairVertical.style.height = `${chartPlotHeight()}px`;
+      agentCrosshairHorizontal.style.top = `${y}px`;
+      agentCrosshairHorizontal.style.width = `${chart.timeScale().width()}px`;
+      const frame = agentChartSurface.getBoundingClientRect();
+      const scale = frame.width / Math.max(1, agentChartSurface.clientWidth);
+      const screenPixel = 1 / Math.max(scale, 0.01);
+      agentCrosshairVertical.style.borderLeftWidth = `${screenPixel}px`;
+      agentCrosshairVertical.style.transform = `translateX(${-screenPixel / 2}px)`;
+      agentCrosshairHorizontal.style.borderTopWidth = `${screenPixel}px`;
+      agentCrosshairHorizontal.style.transform = `translateY(${-screenPixel / 2}px)`;
+      agentCrosshairVertical.style.display = "block";
+      agentCrosshairHorizontal.style.display = "block";
+    };
+    const hideAgentCrosshair = () => {
+      agentCrosshairPixel = null;
+      agentCrosshairVertical.style.display = "none";
+      agentCrosshairHorizontal.style.display = "none";
+    };
+    const coordinateMap = viewId => {
+      const candles = state.candles || [];
+      const range = chart.timeScale().getVisibleLogicalRange();
+      const width = chart.timeScale().width();
+      const height = chartPlotHeight();
+      const first = candles.length
+        ? Math.max(0, Math.min(candles.length - 1, Math.ceil(range ? range.from : 0))) : 0;
+      const last = candles.length
+        ? Math.max(0, Math.min(candles.length - 1, Math.floor(range ? range.to : candles.length - 1))) : -1;
+      const newestIndex = candles.length - 1;
+      const newestX = newestIndex >= first && newestIndex <= last
+        ? chart.timeScale().timeToCoordinate(candles[newestIndex].time) : null;
+      const previousX = newestIndex > 0 && newestIndex - 1 >= first
+        ? chart.timeScale().timeToCoordinate(candles[newestIndex - 1].time) : null;
+      const yMarks = Array.from({ length: 9 }, (_, i) => {
+        const y = Math.min(height - 1, height * i / 8);
+        return { y, price: Number(activeChartSeries().coordinateToPrice(y)) };
+      }).filter(mark => Number.isFinite(mark.price));
+      const topPrice = Number(activeChartSeries().coordinateToPrice(0));
+      const bottomPrice = Number(activeChartSeries().coordinateToPrice(height - 1));
+      const visibleCandleCount = Math.max(0, last - first + 1);
+      const pixelsPerCandle = newestX != null && previousX != null ? Math.abs(previousX - newestX) : null;
+      const visiblePriceRange = Number.isFinite(topPrice) && Number.isFinite(bottomPrice)
+        ? { low: Math.min(topPrice, bottomPrice), high: Math.max(topPrice, bottomPrice) } : null;
+      const pixelsPerPriceUnit = visiblePriceRange && visiblePriceRange.high > visiblePriceRange.low
+        ? (height - 1) / (visiblePriceRange.high - visiblePriceRange.low) : null;
+      const visibleIndexMin = candles.length - 1 - last;
+      const visibleIndexMax = candles.length - 1 - first;
+      const cursor = agentCrosshairPixel ? (() => {
+        const logical = chart.timeScale().coordinateToLogical(agentCrosshairPixel.x);
+        const barIndex = Math.max(0, Math.min(candles.length - 1, Math.round(logical)));
+        const index = candles.length - 1 - barIndex;
+        const candle = candles[barIndex];
+        const price = activeChartSeries().coordinateToPrice(agentCrosshairPixel.y);
+        return candle && price != null
+          ? { x: agentCrosshairPixel.x, y: agentCrosshairPixel.y, index, time: candle.time, price: Number(price) }
+          : null;
+      })() : null;
+      const recent = candles.slice(-10);
+      return {
+        schema: "chart-coordinate-map-v1",
+        view_id: viewId,
+        chart_type: state.chartType,
+        frame: { width: AGENT_CHART_WIDTH, height: AGENT_CHART_HEIGHT },
+        plot: { left: 0, top: 0, right: width, bottom: height, width, height },
+        x_axis: {
+          unit: "loaded candle index; zero is the newest candle at right; older candles increase toward left",
+          index_direction: "increases_toward_left",
+          visible_index_range: [candles.length - 1 - last, candles.length - 1 - first],
+          visible_candle_count: visibleCandleCount,
+          origin_index: 0,
+          origin_x: newestX,
+          bar_spacing_px: pixelsPerCandle,
+          mark_step: 5,
+        },
+        y_axis: {
+          top_price: yMarks[0]?.price, bottom_price: yMarks[yMarks.length - 1]?.price,
+          visible_price_range: visiblePriceRange, pixels_per_price_unit: pixelsPerPriceUnit, marks: yMarks,
+        },
+        scale: {
+          visible_candle_count: visibleCandleCount,
+          pixels_per_candle: pixelsPerCandle,
+          visible_price_range: visiblePriceRange,
+          pixels_per_price_unit: pixelsPerPriceUnit,
+        },
+        cursor,
+        recent_candles: recent.slice().reverse().map((candle, offset) => ({
+          index: offset,
+          time: candle.time, open: candle.open, high: candle.high,
+          low: candle.low, close: candle.close,
+          forming_or_latest: offset === 0,
+        })),
+        ...(state.chartType === "line" ? {
+          line_chart: {
+            turning_point_rule: "confirmed three-candle close pivot; each dot is at that candle's close and keeps its normal newest-first index",
+            turning_points: confirmedLineTurns().filter(point =>
+              point.index >= visibleIndexMin && point.index <= visibleIndexMax
+            ),
+          },
+        } : {}),
+      };
+    };
+    const centerCrosshair = () => {
+      const candles = state.candles || [];
+      if (!candles.length) throw new Error("chart has no candles to calibrate");
+      const xCenter = chart.timeScale().width() / 2;
+      const y = chartPlotHeight() / 2;
+      const logical = chart.timeScale().coordinateToLogical(xCenter);
+      const barIndex = Math.max(0, Math.min(candles.length - 1, Math.round(logical)));
+      const index = candles.length - 1 - barIndex;
+      const candle = candles[barIndex];
+      const x = chart.timeScale().timeToCoordinate(candle.time);
+      const price = activeChartSeries().coordinateToPrice(y);
+      if (x == null || price == null) throw new Error("chart center could not be calibrated");
+      chart.setCrosshairPosition(Number(price), candle.time, activeChartSeries());
+      setAgentCrosshairPixel(x, y);
+      return { index, time: candle.time, price: Number(price), x, y };
+    };
+    const syncHumanCrosshair = (event) => {
+      const plotCanvas = Array.from(chartContainer.querySelectorAll("canvas"))
+        .filter(canvas => canvas.width > AGENT_CHART_WIDTH / 2 && canvas.height > AGENT_CHART_HEIGHT / 2)
+        .sort((a, b) => a.height - b.height)[0];
+      if (!plotCanvas || !plotCanvas.clientWidth || !plotCanvas.clientHeight) {
+        hideAgentCrosshair();
+        return;
+      }
+      const rect = plotCanvas.getBoundingClientRect();
+      const scaleX = rect.width / plotCanvas.clientWidth;
+      const scaleY = rect.height / plotCanvas.clientHeight;
+      if (!scaleX || !scaleY || event.clientX < rect.left || event.clientX > rect.right
+          || event.clientY < rect.top || event.clientY > rect.bottom) {
+        hideAgentCrosshair();
+        return;
+      }
+      const x = (event.clientX - rect.left) / scaleX;
+      const y = (event.clientY - rect.top) / scaleY;
+      const candles = state.candles || [];
+      const logical = chart.timeScale().coordinateToLogical(x);
+      const price = activeChartSeries().coordinateToPrice(y);
+      if (!candles.length || logical == null || price == null || !Number.isFinite(Number(price))) {
+        hideAgentCrosshair();
+        return;
+      }
+      const barIndex = Math.max(0, Math.min(candles.length - 1, Math.round(logical)));
+      const candle = candles[barIndex];
+      if (!candle) {
+        hideAgentCrosshair();
+        return;
+      }
+      setAgentCrosshairPixel(x, y);
+      chart.setCrosshairPosition(Number(price), candle.time, activeChartSeries());
+    };
+    if (agentChartViewport) {
+      // This bubbles after the chart's canvas handler. Correct the horizontal
+      // price crosshair and exact-pixel vertical guide in the same input event.
+      agentChartViewport.addEventListener("mousemove", syncHumanCrosshair);
+      agentChartViewport.addEventListener("mouseleave", () => {
+        hideAgentCrosshair();
+        if (typeof chart.clearCrosshairPosition === "function") chart.clearCrosshairPosition();
+      });
+    }
+    const resolveDataAnchor = point => {
+      const index = Number(point && point.index);
+      if (!Number.isInteger(index) || index < 0 || index >= state.candles.length) {
+        throw new Error("anchor needs a valid index from the current coordinate_map");
+      }
+      const candle = state.candles[state.candles.length - 1 - index];
+      const field = String(point && point.field || "").toUpperCase();
+      const fieldKey = { O: "open", H: "high", L: "low", C: "close" }[field];
+      const price = fieldKey ? Number(candle[fieldKey]) : Number(point && point.price);
+      if (!Number.isFinite(price)) {
+        throw new Error(fieldKey ? `candle ${index} has no finite ${field} value` : "anchor needs a finite exact price");
+      }
+      const x = chart.timeScale().timeToCoordinate(candle.time);
+      const y = activeChartSeries().priceToCoordinate(price);
+      if (x == null || y == null || x < 0 || x >= chart.timeScale().width() || y < 0 || y >= chartPlotHeight()) {
+        throw new Error("anchor is outside the visible chart; inspect the latest coordinate_map");
+      }
+      return { pixel: { x, y }, data: { index, time: candle.time, price } };
+    };
+    const animateCrosshair = async (a, b, drawingType = "") => {
+      const start = { x: Number(a.x), y: Number(a.y) };
+      const end = { x: Number(b.x), y: Number(b.y) };
+      const svg = drawingType ? ensureAgentDrawingSvg() : null;
+      let previewShape = null;
+      if (svg && (drawingType === "draw_line" || drawingType === "draw_box")) {
+        previewShape = document.createElementNS("http://www.w3.org/2000/svg", drawingType === "draw_line" ? "line" : "rect");
+        previewShape.setAttribute("stroke", "#000000");
+        previewShape.setAttribute("stroke-width", "1");
+        previewShape.setAttribute("vector-effect", "non-scaling-stroke");
+        previewShape.setAttribute("fill", drawingType === "draw_box" ? "rgba(0,0,0,0.05)" : "none");
+        svg.appendChild(previewShape);
+      }
+      const paint = (ratio) => {
+        const x = start.x + (end.x - start.x) * ratio;
+        const y = start.y + (end.y - start.y) * ratio;
+        const logical = chart.timeScale().coordinateToLogical(x);
+        const price = activeChartSeries().coordinateToPrice(y);
+        const candle = state.candles[Math.max(0, Math.min(state.candles.length - 1, Math.round(logical)))];
+        if (candle && price != null) chart.setCrosshairPosition(Number(price), candle.time, activeChartSeries());
+        setAgentCrosshairPixel(x, y);
+        if (previewShape) {
+          if (drawingType === "draw_line") {
+            previewShape.setAttribute("x1", String(start.x)); previewShape.setAttribute("y1", String(start.y));
+            previewShape.setAttribute("x2", String(x)); previewShape.setAttribute("y2", String(y));
+          } else {
+            previewShape.setAttribute("x", String(Math.min(start.x, x)));
+            previewShape.setAttribute("y", String(Math.min(start.y, y)));
+            previewShape.setAttribute("width", String(Math.max(1, Math.abs(x - start.x))));
+            previewShape.setAttribute("height", String(Math.max(1, Math.abs(y - start.y))));
+          }
+        }
+      };
+      // A short time-based animation adapts to the display refresh rate and
+      // keeps the live chart responsive while the stroke follows the cursor.
+      const durationMs = 200;
+      const startedAt = performance.now();
+      paint(0);
+      while (true) {
+        const timestamp = await new Promise(resolve => requestAnimationFrame(resolve));
+        const progress = Math.min(1, Math.max(0, (timestamp - startedAt) / durationMs));
+        const eased = 1 - Math.pow(1 - progress, 3);
+        paint(eased);
+        if (progress >= 1) break;
+      }
+      return previewShape;
+    };
+    const animateRange = async (from, to, setRange) => {
+      const startedAt = performance.now();
+      const durationMs = 180;
+      while (true) {
+        const timestamp = await new Promise(resolve => requestAnimationFrame(resolve));
+        const progress = Math.min(1, Math.max(0, (timestamp - startedAt) / durationMs));
+        const eased = 1 - Math.pow(1 - progress, 3);
+        setRange({
+          from: from.from + (to.from - from.from) * eased,
+          to: from.to + (to.to - from.to) * eased,
+        });
+        if (progress >= 1) break;
+      }
+    };
+    const visiblePriceBounds = () => {
+      const height = chartPlotHeight();
+      const a = Number(activeChartSeries().coordinateToPrice(0));
+      const b = Number(activeChartSeries().coordinateToPrice(height - 1));
+      if (!Number.isFinite(a) || !Number.isFinite(b) || a === b) throw new Error("price scale is unavailable");
+      return { low: Math.min(a, b), high: Math.max(a, b) };
+    };
+    const setActionCrosshair = (index, price) => {
+      const candle = state.candles[state.candles.length - 1 - index];
+      if (!candle) return;
+      const x = chart.timeScale().timeToCoordinate(candle.time);
+      const y = activeChartSeries().priceToCoordinate(price);
+      if (x == null || y == null || x < 0 || x >= chart.timeScale().width() || y < 0 || y >= chartPlotHeight()) return;
+      chart.setCrosshairPosition(Number(price), candle.time, activeChartSeries());
+      setAgentCrosshairPixel(x, y);
+    };
+    const animateViewport = async (fromX, toX, fromY, toY, anchor) => {
+      if (toY) setAgentPriceRange(fromY.low, fromY.high);
+      hideAgentCrosshair();
+      const startedAt = performance.now();
+      const durationMs = 180;
+      while (true) {
+        const timestamp = await new Promise(resolve => requestAnimationFrame(resolve));
+        const progress = Math.min(1, Math.max(0, (timestamp - startedAt) / durationMs));
+        const eased = 1 - Math.pow(1 - progress, 3);
+        const nextX = {
+          from: fromX.from + (toX.from - fromX.from) * eased,
+          to: fromX.to + (toX.to - fromX.to) * eased,
+        };
+        chart.timeScale().setVisibleLogicalRange(nextX);
+        if (toY) {
+          setAgentPriceRange(
+            fromY.low + (toY.low - fromY.low) * eased,
+            fromY.high + (toY.high - fromY.high) * eased,
+            nextX,
+          );
+        }
+        if (anchor) setActionCrosshair(anchor.index, anchor.price);
+        if (progress >= 1) break;
+      }
+    };
+    const chartScreenshot = async () => {
+      const base = chart.takeScreenshot(true, true);
+      const out = document.createElement("canvas"); out.width = AGENT_CHART_WIDTH; out.height = AGENT_CHART_HEIGHT;
+      const ctx = out.getContext("2d"); ctx.drawImage(base, 0, 0, out.width, out.height);
+      if (agentCrosshairPixel) {
+        ctx.save();
+        ctx.strokeStyle = "#111111";
+        ctx.lineWidth = 1;
+        ctx.setLineDash([3, 3]);
+        ctx.beginPath();
+        ctx.moveTo(agentCrosshairPixel.x + 0.5, 0);
+        ctx.lineTo(agentCrosshairPixel.x + 0.5, chartPlotHeight());
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(0, agentCrosshairPixel.y + 0.5);
+        ctx.lineTo(chart.timeScale().width(), agentCrosshairPixel.y + 0.5);
+        ctx.stroke();
+        ctx.restore();
+      }
+      if (agentDrawingSvg && agentDrawingSvg.childNodes.length) {
+        const xml = new XMLSerializer().serializeToString(agentDrawingSvg);
+        const objectUrl = URL.createObjectURL(new Blob([xml], { type: "image/svg+xml;charset=utf-8" }));
+        try {
+          const overlay = new Image();
+          await new Promise((resolve, reject) => { overlay.onload = resolve; overlay.onerror = reject; overlay.src = objectUrl; });
+          ctx.drawImage(overlay, 0, 0, out.width, out.height);
+        } finally { URL.revokeObjectURL(objectUrl); }
+      }
+      if (labelLayer) {
+        const root = labelLayer.getBoundingClientRect();
+        for (const el of labelLayer.children) {
+          const r = el.getBoundingClientRect();
+          if (!r.width || !r.height || getComputedStyle(el).display === "none") continue;
+          const x = (r.left - root.left) / (root.width / out.width), y = (r.top - root.top) / (root.height / out.height);
+          if (el.classList.contains("agent-box-fill")) { ctx.fillStyle = getComputedStyle(el).backgroundColor; ctx.fillRect(x,y,r.width/(root.width/out.width),r.height/(root.height/out.height)); }
+          else { const cs = getComputedStyle(el); ctx.font = `${cs.fontWeight} ${parseFloat(cs.fontSize) * out.width / root.width}px ${cs.fontFamily}`; ctx.fillStyle = cs.color; ctx.textBaseline = "middle"; ctx.fillText(el.textContent || "", x, y + r.height * out.height / root.height / 2); }
+        }
+      }
+      return out.toDataURL("image/png").split(",")[1];
+    };
+    window.__agentChartViewId = () => agentChartViewId;
+    window.__agentExecuteChartAction = async (event) => {
+      const oldViewId = agentChartViewId;
+      const newViewId = nextViewId();
+      const operation = String(event.operation || "");
+      let result = {};
+      let streamingShape = null;
+      try {
+        if (event.view_id !== oldViewId) throw new Error("stale chart view; use the latest screenshot and view_id");
+        const payload = event.payload || {}, path = payload.path || [];
+        if (operation === "move_to") {
+          const anchor = resolveDataAnchor(payload);
+          await animateCrosshair(agentCrosshairPixel || anchor.pixel, anchor.pixel);
+          result.cursor = anchor.data;
+        } else if (operation === "zoom_at_point") {
+          const index = Number(payload.index), price = Number(payload.price);
+          const xFactor = Number(payload.x_factor), yFactor = Number(payload.y_factor);
+          if (!Number.isInteger(index) || index < 0 || index >= state.candles.length || !Number.isFinite(price)) {
+            throw new Error("zoom anchor needs a loaded candle index and finite price");
+          }
+          if (![xFactor, yFactor].every(v => Number.isFinite(v) && v >= 0.2 && v <= 5)
+              || (xFactor === 1 && yFactor === 1)) throw new Error("zoom factors must be 0.2-5 and at least one must differ from 1");
+          const currentX = chart.timeScale().getVisibleLogicalRange();
+          if (!currentX) throw new Error("time axis is not ready");
+          const currentY = visiblePriceBounds();
+          const currentSpanX = Math.max(1, currentX.to - currentX.from);
+          const loadedCount = state.candles.length;
+          const currentVisibleBars = currentSpanX / 1.3;
+          const nextVisibleBars = Math.max(20, Math.min(loadedCount, currentVisibleBars / xFactor));
+          const nextSpanX = nextVisibleBars * 1.3;
+          const anchorLogical = loadedCount - 1 - index;
+          let xRatio = (anchorLogical - currentX.from) / currentSpanX;
+          if (!Number.isFinite(xRatio) || xRatio < 0 || xRatio > 1) xRatio = 0.5;
+          const targetX = {
+            from: anchorLogical - xRatio * nextSpanX,
+            to: anchorLogical + (1 - xRatio) * nextSpanX,
+          };
+          let targetY = null;
+          if (yFactor !== 1) {
+            const currentSpanY = currentY.high - currentY.low;
+            const maxLoadedPrice = Math.max(...state.candles.map(c => c.high));
+            const minLoadedPrice = Math.min(...state.candles.map(c => c.low));
+            const maxSpanY = Math.max(currentSpanY, (maxLoadedPrice - minLoadedPrice) * 4);
+            const minSpanY = Math.max(0.01, Math.abs(price) * 1e-5);
+            const nextSpanY = Math.max(minSpanY, Math.min(maxSpanY, currentSpanY / yFactor));
+            let yRatio = (currentY.high - price) / currentSpanY;
+            if (!Number.isFinite(yRatio) || yRatio < 0 || yRatio > 1) yRatio = 0.5;
+            const firstVisible = Math.max(0, Math.min(loadedCount - 1, Math.floor(targetX.from)));
+            const lastVisible = Math.max(firstVisible, Math.min(loadedCount - 1, Math.ceil(targetX.to)));
+            const visibleCandles = state.candles.slice(firstVisible, lastVisible + 1);
+            const visibleHigh = Math.max(...visibleCandles.map(c => c.high));
+            const visibleLow = Math.min(...visibleCandles.map(c => c.low));
+            let anchoredSpan = nextSpanY;
+            if (yRatio > 0) anchoredSpan = Math.max(anchoredSpan, (visibleHigh - price) / yRatio);
+            if (yRatio < 1) anchoredSpan = Math.max(anchoredSpan, (price - visibleLow) / (1 - yRatio));
+            anchoredSpan = Math.max(minSpanY, Math.min(maxSpanY, anchoredSpan));
+            const high = price + yRatio * anchoredSpan;
+            targetY = { low: high - anchoredSpan, high };
+          }
+          await animateViewport(currentX, targetX, currentY, targetY, { index, price });
+          result.cursor = { index, time: state.candles[loadedCount - 1 - index].time, price };
+        } else if (operation === "fit_region") {
+          const count = state.candles.length;
+          const indexStart = Number(payload.index_start), indexEnd = Number(payload.index_end);
+          const priceMin = Number(payload.price_min), priceMax = Number(payload.price_max);
+          const context = Number(payload.context_bars ?? 5), padding = Number(payload.padding_percent ?? 15);
+          if (![indexStart, indexEnd].every(i => Number.isInteger(i) && i >= 0 && i < count)
+              || ![priceMin, priceMax, context, padding].every(Number.isFinite)
+              || priceMin >= priceMax || context < 0 || context > 100 || padding < 0 || padding > 50) {
+            throw new Error("fit_region needs valid loaded index bounds, ascending prices, context 0-100, and padding 0-50%");
+          }
+          const olderIndex = Math.max(indexStart, indexEnd), newerIndex = Math.min(indexStart, indexEnd);
+          const olderLogical = count - 1 - olderIndex, newerLogical = count - 1 - newerIndex;
+          let from = Math.max(-1, olderLogical - context);
+          let to = newerLogical + context;
+          const targetCandleCount = Math.max(1, to - from + 1);
+          if (targetCandleCount < Math.min(20, count)) {
+            const extra = (Math.min(20, count) - targetCandleCount) / 2;
+            from = Math.max(-1, from - extra);
+            to += extra;
+          }
+          const targetX = { from, to: to + Math.max(1, to - from) * 3 / 10 };
+          const pricePadding = (priceMax - priceMin) * padding / 100;
+          let targetY = { low: priceMin - pricePadding, high: priceMax + pricePadding };
+          const firstVisible = Math.max(0, Math.min(count - 1, Math.floor(targetX.from)));
+          const lastVisible = Math.max(firstVisible, Math.min(count - 1, Math.ceil(targetX.to)));
+          const visibleCandles = state.candles.slice(firstVisible, lastVisible + 1);
+          targetY = {
+            low: Math.min(targetY.low, ...visibleCandles.map(c => c.low)),
+            high: Math.max(targetY.high, ...visibleCandles.map(c => c.high)),
+          };
+          const currentX = chart.timeScale().getVisibleLogicalRange();
+          if (!currentX) throw new Error("time axis is not ready");
+          const currentY = visiblePriceBounds();
+          const anchorIndex = Math.round((olderIndex + newerIndex) / 2);
+          const anchorPrice = (priceMin + priceMax) / 2;
+          await animateViewport(currentX, targetX, currentY, targetY, { index: anchorIndex, price: anchorPrice });
+          result.region = { index_start: olderIndex, index_end: newerIndex, price_min: targetY.low, price_max: targetY.high };
+        } else if (operation === "reset_view") {
+          const currentX = chart.timeScale().getVisibleLogicalRange();
+          if (!currentX || !state.candles.length) throw new Error("chart is not ready to reset");
+          resetAgentPriceRange();
+          const count = state.candles.length;
+          const visibleBars = Math.min(count, agentVisibleBars());
+          const rightGridMargin = visibleBars * 3 / 10;
+          const targetX = { from: Math.max(-1, count - visibleBars), to: count - 1 + rightGridMargin };
+          await animateRange(currentX, targetX, next => chart.timeScale().setVisibleLogicalRange(next));
+          chart.timeScale().applyOptions({ rightOffset: rightGridMargin });
+          result.reset = true;
+          result.cursor = centerCrosshair();
+        } else if (operation === "move") {
+          if (path.length !== 1) throw new Error("move requires one point");
+          const p = path[0];
+          const target = { x: Number(p.x), y: Number(p.y) };
+          await animateCrosshair(agentCrosshairPixel || target, target);
+          const logical = chart.timeScale().coordinateToLogical(target.x), price = activeChartSeries().coordinateToPrice(target.y);
+          const barIndex = Math.max(0, Math.min(state.candles.length - 1, Math.round(logical)));
+          const idx = state.candles.length - 1 - barIndex;
+          const candle = state.candles[barIndex]; if (!candle || price == null) throw new Error("crosshair point is outside chart data");
+          chart.setCrosshairPosition(Number(price), candle.time, activeChartSeries());
+          result.cursor = { time: candle.time, price: Number(price), index: idx };
+        } else if (operation === "set_view") {
+          const applied = window.__agentApplyChartView && window.__agentApplyChartView(payload.view || {});
+          if (applied === false || applied == null) throw new Error("chart view could not be applied");
+          await applied;
+          result.cursor = centerCrosshair();
+          result.timeframe = state.timeframe;
+          result.symbol = state.symbol;
+        } else if (operation === "preview_draw_line" || operation === "preview_draw_box") {
+          let requestedPoints = payload.points;
+          if (payload.level) {
+            if (operation !== "preview_draw_line") throw new Error("OHLC level anchors are only supported for lines");
+            const start = resolveDataAnchor(payload.level);
+            let endIndex = Number(payload.end_index);
+            if (payload.end_index == null) endIndex = start.data.index === 0 ? 1 : start.data.index - 1;
+            if (!Number.isInteger(endIndex) || endIndex < 0 || endIndex >= state.candles.length || endIndex === start.data.index) {
+              throw new Error("level end_index must identify a different loaded candle");
+            }
+            requestedPoints = [payload.level, { index: endIndex, price: start.data.price }];
+          }
+          if (!Array.isArray(requestedPoints) || requestedPoints.length !== 2) throw new Error("drawing preview requires two index/price anchors or one OHLC level");
+          const anchors = requestedPoints.map(resolveDataAnchor);
+          streamingShape = await animateCrosshair(anchors[0].pixel, anchors[1].pixel, operation === "preview_draw_line" ? "draw_line" : "draw_box");
+          result.resolved_points = anchors.map(anchor => anchor.data);
+          result.timeframe = state.timeframe;
+          if (streamingShape) streamingShape.remove();
+          streamingShape = null;
+          const preview = {
+            id: `preview-${payload.preview_id}`, type: operation === "preview_draw_line" ? "line" : "box",
+            timeframe: state.timeframe, points: result.resolved_points, text: String(payload.text || ""),
+            style: payload.style || {}, reason: ""
+          };
+          window.__agentShowDrawingPreview(preview);
+          result.preview_id = payload.preview_id;
+        } else if (operation === "clear_preview") {
+          const previewId = String(payload.preview_id || "");
+          window.__agentClearDrawingPreview(previewId);
+        } else if (operation === "set_drawing_lock") {
+          if (typeof payload.locked !== "boolean" || (Boolean(payload.all) === Boolean(payload.drawing_id))) {
+            throw new Error("set_drawing_lock needs locked and exactly one of all=true or drawing_id");
+          }
+          const query = new URLSearchParams({ locked: String(payload.locked) });
+          if (!payload.all) query.set("drawing_id", String(payload.drawing_id));
+          const response = await fetch(`/api/agent/drawings/lock?${query}`, { method: "POST" });
+          const body = await response.json();
+          if (!response.ok) throw new Error(body.detail || "drawing lock update failed");
+          const drawingsResponse = await fetch("/api/agent/drawings");
+          if (!drawingsResponse.ok) throw new Error("updated drawings could not be loaded");
+          const drawingData = await drawingsResponse.json();
+          const drawings = drawingData.drawings || [];
+          const allLocked = drawings.length > 0 && drawings.every(d => d.locked === true);
+          if (window.__agentDashboardState) {
+            window.__agentDashboardState.drawings = drawings;
+            window.__agentDashboardState.locked = allLocked;
+          }
+          window.__agentRenderDrawings(drawings, allLocked, state.timeframe);
+          result.locked = payload.locked;
+          result.drawing_id = payload.drawing_id || null;
+          result.all = Boolean(payload.all);
+          result.changed = (body.drawings || []).length;
+        } else if (operation !== "observe") throw new Error("unsupported chart operation");
+        if (["zoom_at_point", "fit_region", "reset_view"].includes(operation)) {
+          renderAgentDrawings();
+          result.timeframe = state.timeframe;
+        }
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        if (operation === "observe") result.cursor = centerCrosshair();
+        result.coordinate_map = coordinateMap(newViewId);
+        result.scale = result.coordinate_map.scale;
+        result.screenshot_base64 = await chartScreenshot();
+        agentChartViewId = newViewId;
+        return { ok: true, result, view_id: newViewId };
+      } catch (err) {
+        if (streamingShape) streamingShape.remove();
+        try { result.screenshot_base64 = await chartScreenshot(); } catch (_) {}
+        agentChartViewId = newViewId;
+        return { ok: false, error: String(err && err.message || err), result, view_id: newViewId };
+      }
+    };
+  }
 
   // =========================================================================
   // Load All Broker Symbols
@@ -375,10 +1171,10 @@ document.addEventListener("DOMContentLoaded", () => {
     const shouldFitContent = lastChartContext !== chartContext;
 
     try {
-      btnRefresh.classList.add("spinning");
+      if (btnRefresh) btnRefresh.classList.add("spinning");
       setConnectionStatus("loading", "UPDATING", `Refreshing ${state.symbol} ${state.timeframe}`);
-      overlaySymbol.textContent = state.symbol;
-      overlayTF.textContent = state.timeframe;
+      if (overlaySymbol) overlaySymbol.textContent = state.symbol;
+      if (overlayTF) overlayTF.textContent = state.timeframe;
 
       // 1. Fetch Candles
       const candleRes = await fetch(
@@ -393,14 +1189,34 @@ document.addEventListener("DOMContentLoaded", () => {
       if (controller.signal.aborted || requestId !== refreshSequence) return;
 
       state.candles = candleData.candles || [];
+      // Sanitize candles: drop any bar with non-finite price/time values so
+      // Lightweight Charts never receives null/NaN (throws "Value is null").
+      state.candles = state.candles.filter((c) => {
+        return c != null
+          && Number.isFinite(c.time)
+          && Number.isFinite(c.open)
+          && Number.isFinite(c.high)
+          && Number.isFinite(c.low)
+          && Number.isFinite(c.close)
+          && Number.isFinite(c.volume);
+      });
       if (state.candles.length > 0) {
         state.currentPrice = state.candles[state.candles.length - 1].close;
         livePriceDisplay.textContent = state.currentPrice.toFixed(2);
       }
 
       candleSeries.setData(state.candles);
+      if (shouldFitContent && isAgenticPage && state.candles.length) {
+        // Apply the timeframe's bounded view as soon as its candles arrive.
+        // Using the full loaded history here creates a large temporary gap on
+        // timeframes that load deeper history (such as H4 and W1).
+        resetAgentPriceRange();
+        applyAgentDefaultTimeRange(state.candles.length);
+        lastChartContext = chartContext;
+      }
       const lineData = state.candles.map(c => ({ time: c.time, value: c.close }));
       lineSeries.setData(lineData);
+      turningPointSeries.setData(confirmedLineTurns().map(point => ({ time: point.time, value: point.price })));
       syncChartSeriesVisibility();
 
       // 2. Fetch Account & Positions
@@ -461,6 +1277,13 @@ document.addEventListener("DOMContentLoaded", () => {
           const indData = await indRes.json();
           if (controller.signal.aborted || requestId !== refreshSequence) return;
           state.levels = indData.levels || [];
+          // Sanitize levels: drop any level with non-finite price/time so
+          // Lightweight Charts never receives null/NaN (throws "Value is null").
+          state.levels = state.levels.filter((lvl) => {
+            return lvl != null
+              && Number.isFinite(lvl.price)
+              && Number.isFinite(lvl.time);
+          });
         } else {
           state.levels = [];
         }
@@ -470,8 +1293,11 @@ document.addEventListener("DOMContentLoaded", () => {
       if (controller.signal.aborted || requestId !== refreshSequence) return;
       renderVisualRaysAndMarkers();
       renderLevelsTable();
+      renderAgentDrawings();
+      const chartContextLabel = document.getElementById("chartContext");
+      if (chartContextLabel) chartContextLabel.textContent = `${state.symbol} • ${state.timeframe}`;
 
-      if (shouldFitContent) {
+      if (shouldFitContent && !isAgenticPage) {
         chart.timeScale().fitContent();
         lastChartContext = chartContext;
       }
@@ -484,10 +1310,10 @@ document.addEventListener("DOMContentLoaded", () => {
       }
       console.error("Data load error:", err);
       setConnectionStatus("error", "OFFLINE", err && err.message ? err.message : "Refresh failed");
-      levelsTableBody.innerHTML = `<tr><td colspan="4" class="empty-state" style="color:#f23645;">Error: ${err.message}</td></tr>`;
+      if (levelsTableBody) levelsTableBody.innerHTML = `<tr><td colspan="4" class="empty-state" style="color:#f23645;">Error: ${err.message}</td></tr>`;
     } finally {
       if (requestId === refreshSequence) {
-        btnRefresh.classList.remove("spinning");
+        if (btnRefresh) btnRefresh.classList.remove("spinning");
         if (activeRefreshController === controller) {
           activeRefreshController = null;
         }
@@ -495,11 +1321,53 @@ document.addEventListener("DOMContentLoaded", () => {
     }
   }
 
+  // Agent set_view calls are streamed to this browser so the human chart follows
+  // the same symbol/timeframe the agent is inspecting. Candle data is fetched
+  // immediately; the old chart remains visible until the new candles arrive.
+  window.__agentApplyChartView = (view = {}) => {
+    if (!isAgenticPage || !view || typeof view !== "object") return false;
+    const nextSymbol = String(view.symbol || state.symbol);
+    const nextTimeframe = String(view.timeframe || state.timeframe).toUpperCase();
+    const nextChartType = String(view.chart_type || state.chartType).toLowerCase();
+    const changed = nextSymbol !== state.symbol || nextTimeframe !== state.timeframe || nextChartType !== state.chartType;
+    if (!changed) return true;
+
+    if (nextSymbol !== state.symbol) {
+      state.symbol = nextSymbol;
+      if (symbolSelect) {
+        if (![...symbolSelect.options].some(option => option.value === nextSymbol)) {
+          symbolSelect.add(new Option(nextSymbol, nextSymbol));
+        }
+        symbolSelect.value = nextSymbol;
+      }
+    }
+    if (nextTimeframe !== state.timeframe) {
+      state.timeframe = nextTimeframe;
+      if (isAgenticPage && window.__agentDashboardState) window.__agentDashboardState.timeframe = nextTimeframe;
+      tfButtons.forEach(button => button.classList.toggle("active", button.dataset.tf === nextTimeframe));
+      const activeButton = Array.from(tfButtons).find(button => button.dataset.tf === nextTimeframe);
+      if (tfMoreBtn && tfDropdownMenu) {
+        const inMenu = activeButton && activeButton.closest("#tfDropdownMenu");
+        tfMoreBtn.textContent = inMenu ? `${activeButton.textContent.trim()} ▾` : "More ▾";
+        tfMoreBtn.classList.toggle("active", !!inMenu);
+        tfDropdownMenu.classList.remove("open");
+      }
+    }
+    if (nextChartType === "candles" || nextChartType === "line") {
+      const typeButton = nextChartType === "line" ? btnLine : btnCandles;
+      if (typeButton && state.chartType !== nextChartType) typeButton.click();
+    }
+    const chartContextLabel = document.getElementById("chartContext");
+    if (chartContextLabel) chartContextLabel.textContent = `${state.symbol} • ${state.timeframe}`;
+    return refreshData();
+  };
+
   // =========================================================================
   // Phase 5 Account & Live Positions Management
   // =========================================================================
 
   async function fetchAccountMetrics() {
+    if (!accEquity || !accLeverage) return;
     try {
       const res = await fetch("/api/account");
       if (res.ok) {
@@ -511,6 +1379,7 @@ document.addEventListener("DOMContentLoaded", () => {
   }
 
   async function fetchLivePositions() {
+    if (!positionsTableBody) return;
     try {
       const res = await fetch("/api/positions");
       if (res.ok) {
@@ -1047,7 +1916,281 @@ document.addEventListener("DOMContentLoaded", () => {
     markerSeries.setMarkers(markers);
     markLabelsDirty();
     renderOverlayLabels();
-    overlayActiveCount.textContent = hidden > 0 ? `${count} (+${hidden} older hidden)` : `${count}`;
+    if (overlayActiveCount) overlayActiveCount.textContent = hidden > 0 ? `${count} (+${hidden} older hidden)` : `${count}`;
+  }
+
+  // =========================================================================
+  // Agent drawing layer — agent-only ink overlaid on the live chart.
+  // Each drawing carries data coordinates (time, price). We map them to
+  // pixel coordinates via timeToCoordinate/priceToCoordinate and re-pin on
+  // pan/zoom so the ink stays glued to its candles at any zoom.
+  // =========================================================================
+
+  const agentRaySeries = []; // lineSeries used for agent lines/box edges
+  const agentLabelEls = []; // HTML label elements for agent text/line labels
+  let agentDrawingSvg = null;
+
+  function ensureAgentDrawingSvg() {
+    if (!labelLayer) return null;
+    if (!agentDrawingSvg) {
+      agentDrawingSvg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+      agentDrawingSvg.setAttribute("width", String(AGENT_CHART_WIDTH));
+      agentDrawingSvg.setAttribute("height", String(AGENT_CHART_HEIGHT));
+      agentDrawingSvg.setAttribute("viewBox", `0 0 ${AGENT_CHART_WIDTH} ${AGENT_CHART_HEIGHT}`);
+      agentDrawingSvg.style.cssText = "position:absolute;inset:0;width:100%;height:100%;overflow:hidden;pointer-events:none;z-index:6";
+    }
+    if (agentDrawingSvg.parentElement !== labelLayer) labelLayer.insertBefore(agentDrawingSvg, labelLayer.firstChild);
+    return agentDrawingSvg;
+  }
+
+  function clearAgentDrawingsFromChart() {
+    agentRaySeries.forEach((s) => {
+      try { chart.removeSeries(s); } catch (_) {}
+    });
+    agentRaySeries.length = 0;
+    if (agentDrawingSvg) agentDrawingSvg.replaceChildren();
+    agentLabelEls.forEach((el) => {
+      try { el.remove(); } catch (_) {}
+    });
+    agentLabelEls.length = 0;
+  }
+
+function drawAgentLine(axPointA, axPointB, style, text) {
+    // Match renderer.py: black one-pixel solid line, with a plain 8pt label
+    // centered on and rotated to the segment midpoint.
+    const agentColor = isAgenticPage ? "#000000" : "#2563eb";
+    const color = isAgenticPage ? agentColor : (style.color || agentColor);
+    const width = isAgenticPage ? 1 : (style.width != null ? style.width : 1);
+    const dash = isAgenticPage ? false : style.dash === true;
+    const alpha = isAgenticPage ? 1 : (style.alpha != null ? Number(style.alpha) : 1);
+    const x1 = timeToChartCoordinate(axPointA.time);
+    const x2 = timeToChartCoordinate(axPointB.time);
+    const y1 = activeChartSeries().priceToCoordinate(axPointA.price);
+    const y2 = activeChartSeries().priceToCoordinate(axPointB.price);
+    const svg = ensureAgentDrawingSvg();
+    if (svg && x1 != null && x2 != null && y1 != null && y2 != null) {
+      const line = document.createElementNS("http://www.w3.org/2000/svg", "line");
+      line.setAttribute("x1", x1); line.setAttribute("y1", y1);
+      line.setAttribute("x2", x2); line.setAttribute("y2", y2);
+      line.setAttribute("stroke", color);
+      line.setAttribute("stroke-width", String(width));
+      line.setAttribute("stroke-linecap", "butt");
+      line.setAttribute("vector-effect", "non-scaling-stroke");
+      if (dash) line.setAttribute("stroke-dasharray", "5 4");
+      svg.appendChild(line);
+    }
+    // Matplotlib anchors labels at the data midpoint with the baseline on the
+    // line, so the HTML label is centered above the same point.
+    if (text) {
+      const [anchor, price] = drawingMidpoint(axPointA, axPointB);
+      pushLabel(anchor, price, text, "tag-plain agent-line-text", "along-line", drawingFontSize(style), isAgenticPage ? "#000000" : color, alpha);
+      state.chartLabels[state.chartLabels.length - 1].lineA = axPointA;
+      state.chartLabels[state.chartLabels.length - 1].lineB = axPointB;
+    }
+  }
+
+  function drawingFontSize(style) {
+    // renderer.py uses matplotlib points; convert those points to CSS pixels
+    // at the renderer's 100 dpi so the label has the same apparent size.
+    return (Number(style.fontSize) > 0 ? Number(style.fontSize) : 8) * 100 / 72;
+  }
+
+  function drawingMidpoint(a, b) {
+    const t0 = barAtOrBefore(a.time) || a.time;
+    const t1 = barAtOrBefore(b.time) || b.time;
+    const i0 = state.candles.findIndex((c) => c.time === t0);
+    const i1 = state.candles.findIndex((c) => c.time === t1);
+    const mid = state.candles[Math.round((Math.max(0, i0) + Math.max(0, i1)) / 2)];
+    return [mid ? mid.time : (t0 + t1) / 2, (Number(a.price) + Number(b.price)) / 2];
+  }
+
+  function colorWithAlpha(color, alpha) {
+    if (alpha >= 1) return color;
+    const hex = String(color).match(/^#([\da-f]{3}|[\da-f]{6})$/i);
+    if (hex) {
+      let value = hex[1];
+      if (value.length === 3) value = value.split("").map((ch) => ch + ch).join("");
+      const rgb = [0, 2, 4].map((i) => parseInt(value.slice(i, i + 2), 16));
+      return `rgba(${rgb.join(",")},${alpha})`;
+    }
+    const rgb = String(color).match(/^rgba?\(([^)]+)\)$/i);
+    if (rgb) return `rgba(${rgb[1].split(",").slice(0, 3).join(",")},${alpha})`;
+    return color;
+  }
+
+  function drawAgentBox(p0, p1, style, text) {
+    // Match renderer.py: color-matched one-pixel border and 15% zone fill.
+    const agentColor = isAgenticPage ? "#000000" : "#2563eb";
+    const color = isAgenticPage ? agentColor : (style.color || agentColor);
+    const width = isAgenticPage ? 1 : (style.width != null ? style.width : 1);
+    const dash = isAgenticPage ? false : style.dash === true;
+    const alpha = isAgenticPage ? 1 : (style.alpha != null ? Number(style.alpha) : 1);
+    const [x0, x1] = [p0.time, p1.time].sort((a, b) => a - b);
+    const [y0, y1] = [p0.price, p1.price].sort((a, b) => a - b);
+    // Use one clipped SVG shape instead of four line series. Vertical edges
+    // need duplicate timestamps, which Lightweight Charts rejects in series data.
+    try {
+      const px0 = timeToChartCoordinate(x0);
+      const px1 = timeToChartCoordinate(x1);
+      const py0 = activeChartSeries().priceToCoordinate(y0);
+      const py1 = activeChartSeries().priceToCoordinate(y1);
+      const svg = ensureAgentDrawingSvg();
+      if (svg && px0 != null && px1 != null && py0 != null && py1 != null) {
+        const rect = document.createElementNS("http://www.w3.org/2000/svg", "rect");
+        rect.setAttribute("x", Math.min(px0, px1)); rect.setAttribute("y", Math.min(py0, py1));
+        rect.setAttribute("width", Math.max(1, Math.abs(px1 - px0)));
+        rect.setAttribute("height", Math.max(1, Math.abs(py1 - py0)));
+        rect.setAttribute("fill", isAgenticPage ? "rgba(0,0,0,0.05)" : colorWithAlpha(color, alpha * 0.15));
+        rect.setAttribute("stroke", color);
+        rect.setAttribute("stroke-width", String(width));
+        rect.setAttribute("vector-effect", "non-scaling-stroke");
+        if (dash) rect.setAttribute("stroke-dasharray", "5 4");
+        svg.appendChild(rect);
+      }
+    } catch (_) {
+      // never throw
+    }
+    // Place the label inside the box at the vertical midpoint of its right edge.
+    if (text) {
+      const anchor = state.candles.find(c => c.time === x1)?.time || x1;
+      pushLabel(anchor, (y0 + y1) / 2, text, "tag-plain agent-box-text", "inside-right", drawingFontSize(style), isAgenticPage ? "#000000" : color, alpha);
+    }
+  }
+
+  function renderAgentDrawings() {
+    if (!state.candles || state.candles.length === 0) return;
+    clearAgentDrawingsFromChart();
+    // Remove only agent label elements (indicator labels are owned by
+    // renderVisualRaysAndMarkers / renderOverlayLabels).
+    agentLabelEls.forEach((el) => {
+      try { el.remove(); } catch (_) {}
+    });
+    agentLabelEls.length = 0;
+    const activeTf = state.timeframe;
+    const locked = state.agentDrawingLock;
+    state.chartLabels = state.chartLabels.filter((lb) => !/agent-(?:line|box|text)-text/.test(lb.cls || ""));
+
+    [...state.agentDrawings, ...state.agentDrawingPreviews].forEach((d) => {
+      try {
+        if (!locked && !d.locked && d.timeframe && d.timeframe !== activeTf) return;
+        const pts = d.points || [];
+        const style = d.style || {};
+        if (d.type === "line" && pts.length >= 2) {
+          drawAgentLine(pts[0], pts[1], style, d.text);
+        } else if (d.type === "box" && pts.length >= 2) {
+          drawAgentBox(pts[0], pts[1], style, d.text);
+        } else if (d.type === "text" && pts.length >= 1) {
+          const p = pts[0];
+          const anchor = barAtOrBefore(p.time) || p.time;
+          pushLabel(anchor, p.price, d.text, "tag-plain agent-text", "mid");
+        }
+      } catch (_) {
+        // never let one bad drawing break the whole chart render
+      }
+    });
+    markLabelsDirty();
+    renderOverlayLabels();
+  }
+
+  function handleAgentDrawingCreated(data) {
+    const d = data && data.drawing ? data.drawing : data;
+    if (!d || !d.id) return;
+    if (data && data.preview_id) {
+      state.agentDrawingPreviews = state.agentDrawingPreviews.filter(p => p.id !== `preview-${data.preview_id}`);
+    } else {
+      // A confirmed drawing supersedes any stale preview left by a reconnect.
+      state.agentDrawingPreviews = [];
+    }
+    // Avoid duplicates from reconnect replays.
+    if (state.agentDrawings.find((e) => e.id === d.id)) return;
+    state.agentDrawings.push(d);
+    // Auto-switch chart to the drawing's timeframe (unless locked).
+    if (d.timeframe && d.timeframe !== state.timeframe && !state.agentDrawingLock) {
+      const btn = tfButtons && Array.from(tfButtons).find((b) => (b.dataset && b.dataset.tf) === d.timeframe);
+      if (btn) btn.click();
+    }
+    renderAgentDrawings();
+    renderAgentPanelDrawings();
+  }
+
+  function handleAgentDrawingRemoved(data) {
+    const id = data && data.drawing_id != null ? data.drawing_id : (data && data.id);
+    if (!id) return;
+    state.agentDrawings = state.agentDrawings.filter((e) => e.id !== id);
+    renderAgentDrawings();
+    renderAgentPanelDrawings();
+  }
+
+  function handleAgentDrawingsCleared(data) {
+    state.agentDrawings = [];
+    state.agentDrawingPreviews = [];
+    renderAgentDrawings();
+    renderAgentPanelDrawings();
+  }
+
+  // Exposed for the standalone agentic dashboard (agenticdashboard.html), whose
+  // inline script keeps its own drawings state and delegates chart rendering
+  // to this module so a single TradingView chart instance owns all agent ink.
+  window.__agentRenderDrawings = (drawings, locked, timeframe) => {
+    state.agentDrawings = Array.isArray(drawings) ? drawings : [];
+    state.agentDrawingLock = !!locked;
+    if (timeframe) state.timeframe = timeframe;
+    renderAgentDrawings();
+    renderAgentPanelDrawings();
+  };
+  window.__agentShowDrawingPreview = (preview) => {
+    if (!preview || !preview.id) return;
+    state.agentDrawingPreviews = state.agentDrawingPreviews.filter(p => p.id !== preview.id);
+    state.agentDrawingPreviews.push(preview);
+    renderAgentDrawings();
+  };
+  window.__agentClearDrawingPreview = (previewId) => {
+    state.agentDrawingPreviews = state.agentDrawingPreviews.filter(p => p.id !== `preview-${previewId}`);
+    renderAgentDrawings();
+  };
+  window.__agentDrawingCreated = handleAgentDrawingCreated;
+
+  async function fetchAgentDrawings() {
+    try {
+      const res = await fetch("/api/agent/drawings");
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const payload = await res.json();
+      state.agentDrawings = Array.isArray(payload.drawings) ? payload.drawings : [];
+      renderAgentDrawings();
+      renderAgentPanelDrawings();
+    } catch (err) {
+      // Non-fatal: the panel poll will retry.
+    }
+  }
+
+  function renderAgentPanelDrawings() {
+    const container = document.getElementById("agentDrawingsList");
+    if (!container) return;
+    const locked = state.agentDrawingLock;
+    if (!state.agentDrawings.length) {
+      container.innerHTML = `<div class="empty-state">No agent drawings yet.</div>`;
+      return;
+    }
+    container.innerHTML = "";
+    state.agentDrawings.forEach((d) => {
+      const row = document.createElement("div");
+      row.className = "agent-drawing-row";
+      const tfMatch = d.timeframe === state.timeframe;
+      row.innerHTML = `
+        <div class="agent-drawing-info">
+          <div class="agent-drawing-type">${d.type}</div>
+          <div class="agent-drawing-meta">TF: ${d.timeframe || "—"} · ${locked || d.locked || tfMatch ? "visible" : "hidden (other TF)"}${d.locked ? " · locked across timeframes" : ""}</div>
+          ${d.text ? `<div class="agent-drawing-text">"${d.text}"</div>` : ""}
+          <div class="agent-drawing-reason">${d.reason || ""}</div>
+        </div>
+        <button class="agent-drawing-remove" data-id="${d.id}" title="Remove drawing">✕</button>
+      `;
+      const btn = row.querySelector(".agent-drawing-remove");
+      btn.addEventListener("click", () => {
+        fetch(`/api/agent/drawings/${d.id}`, { method: "DELETE" }).catch(() => {});
+      });
+      container.appendChild(row);
+    });
   }
 
   // =========================================================================
@@ -1069,11 +2212,11 @@ document.addEventListener("DOMContentLoaded", () => {
       || ((OCL_ENABLED || INDICATORS_ENABLED) && state.indicators.ocl)
       || ((APEX_ENABLED || INDICATORS_ENABLED) && state.indicators.apex);
     if (!anyIndicatorOn) {
-      levelsTableBody.innerHTML = `<tr><td colspan="4" class="empty-state">No indicators enabled — pick a view or toggle a layer.</td></tr>`;
+      if (levelsTableBody) levelsTableBody.innerHTML = `<tr><td colspan="4" class="empty-state">No indicators enabled — pick a view or toggle a layer.</td></tr>`;
       return;
     }
     if (!state.levels || state.levels.length === 0) {
-      levelsTableBody.innerHTML = `<tr><td colspan="4" class="empty-state">No levels detected with current filters.</td></tr>`;
+      if (levelsTableBody) levelsTableBody.innerHTML = `<tr><td colspan="4" class="empty-state">No levels.</td></tr>`;
       return;
     }
 
@@ -1142,6 +2285,9 @@ document.addEventListener("DOMContentLoaded", () => {
       tfButtons.forEach(b => b.classList.remove("active"));
       btn.classList.add("active");
       state.timeframe = btn.dataset.tf;
+      if (isAgenticPage && window.__agentDashboardState) {
+        window.__agentDashboardState.timeframe = state.timeframe;
+      }
       // Overflow dropdown: show the picked sub-TF on the toggle, close menu.
       if (tfMoreBtn && tfDropdownMenu) {
         const inMenu = btn.closest && btn.closest("#tfDropdownMenu");
@@ -1162,24 +2308,30 @@ document.addEventListener("DOMContentLoaded", () => {
     document.addEventListener("click", () => tfDropdownMenu.classList.remove("open"));
   }
 
-  btnCandles.addEventListener("click", () => {
+  if (btnCandles) btnCandles.addEventListener("click", () => {
     btnCandles.classList.add("active");
     btnLine.classList.remove("active");
     state.chartType = "candles";
+    if (isAgenticPage && window.__agentDashboardState) window.__agentDashboardState.chartType = state.chartType;
+    btnCandles.setAttribute("aria-pressed", "true");
+    if (btnLine) btnLine.setAttribute("aria-pressed", "false");
     syncChartSeriesVisibility();
     renderVisualRaysAndMarkers();
   });
 
-  btnLine.addEventListener("click", () => {
+  if (btnLine) btnLine.addEventListener("click", () => {
     btnLine.classList.add("active");
     btnCandles.classList.remove("active");
     state.chartType = "line";
+    if (isAgenticPage && window.__agentDashboardState) window.__agentDashboardState.chartType = state.chartType;
+    btnLine.setAttribute("aria-pressed", "true");
+    if (btnCandles) btnCandles.setAttribute("aria-pressed", "false");
     syncChartSeriesVisibility();
     renderVisualRaysAndMarkers();
   });
 
-  btnRefresh.addEventListener("click", () => refreshData());
-  btnResetZoom.addEventListener("click", () => chart.timeScale().fitContent());
+  if (btnRefresh) btnRefresh.addEventListener("click", () => refreshData());
+  if (btnResetZoom) btnResetZoom.addEventListener("click", () => chart.timeScale().fitContent());
 
   // =========================================================================
   // Bot Settings drawer — entry modules (strategy library management).
@@ -1711,6 +2863,30 @@ document.addEventListener("DOMContentLoaded", () => {
       try { item = JSON.parse(event.data); } catch (_) { return; }
       const seq = Number(event.lastEventId || item.id || 0);
       if (seq > agentLastEventId) agentLastEventId = seq;
+      if (item.type === "drawing_created") {
+        handleAgentDrawingCreated(item.data);
+        appendAgentActivity(item);
+        return;
+      }
+      if (item.type === "drawing_removed") {
+        handleAgentDrawingRemoved(item.data);
+        appendAgentActivity(item);
+        return;
+      }
+      if (item.type === "drawings_cleared") {
+        handleAgentDrawingsCleared(item.data);
+        appendAgentActivity(item);
+        return;
+      }
+      if (item.type === "drawing_lock_changed") {
+        fetchAgentDrawings();
+        const dashboard = window.__agentDashboardState;
+        if (dashboard && window.__loadDashboard && window.__loadDashboard.loadDrawings) {
+          window.__loadDashboard.loadDrawings();
+        }
+        appendAgentActivity(item);
+        return;
+      }
       appendAgentActivity(item);
     });
     // EventSource retries automatically; keep the panel usable during reconnects.
@@ -1797,7 +2973,14 @@ document.addEventListener("DOMContentLoaded", () => {
     renderAgentBudget(panel.budget);
     renderAgentTurns(panel.recent_turns);
     renderAgentRender(panel.last_render);
+    renderAgentPanelDrawingsFromPanel(panel.drawings || []);
     if (btnAgentRunNow) btnAgentRunNow.textContent = panel.resumable ? "Resume analysis" : "Run now";
+  }
+
+  function renderAgentPanelDrawingsFromPanel(drawings) {
+    state.agentDrawings = Array.isArray(drawings) ? drawings : [];
+    renderAgentDrawings();
+    renderAgentPanelDrawings();
   }
 
   async function fetchAgentPanel() {
@@ -2418,22 +3601,22 @@ document.addEventListener("DOMContentLoaded", () => {
     });
   });
 
-  toggleSR.addEventListener("change", (e) => {
+  if (toggleSR) toggleSR.addEventListener("change", (e) => {
     if (!INDICATORS_ENABLED && !SR_ENABLED) { e.target.checked = false; return; }
     state.indicators.sr = e.target.checked;
     refreshData();
   });
-  toggleOCL.addEventListener("change", (e) => {
+  if (toggleOCL) toggleOCL.addEventListener("change", (e) => {
     if (!INDICATORS_ENABLED && !OCL_ENABLED) { e.target.checked = false; return; }
     state.indicators.ocl = e.target.checked;
     refreshData();
   });
-  toggleQM.addEventListener("change", (e) => {
+  if (toggleQM) toggleQM.addEventListener("change", (e) => {
     if (!INDICATORS_ENABLED && !QM_ENABLED) { e.target.checked = false; return; }
     state.indicators.qm = e.target.checked;
     refreshData();
   });
-  toggleApex.addEventListener("change", (e) => {
+  if (toggleApex) toggleApex.addEventListener("change", (e) => {
     if (!INDICATORS_ENABLED && !APEX_ENABLED) { e.target.checked = false; return; }
     state.indicators.apex = e.target.checked;
     refreshData();
@@ -2504,6 +3687,9 @@ document.addEventListener("DOMContentLoaded", () => {
     syncChartSeriesVisibility();
     refreshData();
   });
+
+  // Expose for the standalone agentic dashboard (agenticdashboard.html).
+  window.refreshChartData = refreshData;
 
   setInterval(() => {
     // Skip the tick while a refresh is still in flight — piling requests

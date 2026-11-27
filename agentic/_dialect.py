@@ -119,10 +119,12 @@ def coerce_proposal(proposal: Dict[str, Any], keys: Tuple[str, ...]) -> Dict[str
     still the model's to fix.
     """
     picked: Dict[str, Any] = {}
+    aliases = {"bias": "direction", "sl": "stop", "tp": "target"}
     for key in keys:
-        if key not in proposal:
+        source_key = key if key in proposal else aliases.get(key, "")
+        if not source_key or source_key not in proposal:
             continue
-        value = proposal[key]
+        value = proposal[source_key]
         if key == "bias":
             picked[key] = coerce_bias(value)
         elif key in ("entry", "sl", "tp"):

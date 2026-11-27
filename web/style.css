@@ -806,6 +806,18 @@ body {
   cursor: crosshair;
 }
 
+/* The agentic chart already renders a full crosshair. Hide the OS arrow so
+   the chart crosshair is the only cursor marker visible over its canvas. */
+#agentChartContainer canvas {
+  cursor: none !important;
+}
+#agentChartContainer canvas.agent-price-axis-canvas {
+  cursor: ns-resize !important;
+}
+#agentChartContainer canvas.agent-time-axis-canvas {
+  cursor: ew-resize !important;
+}
+
 /* Account Metrics in Header */
 .account-header-metrics {
   display: flex;
@@ -1017,6 +1029,25 @@ input:checked + .slider:before { transform: translateX(14px); }
 .chart-tag.tag-plain.tl-dn { color: #ef5350; }
 .chart-tag.tag-plain.tl-ch { color: #9aa7b5; }
 .chart-tag.tag-plain.tl-brt { color: #ff9100; }
+/* Agent drawing text labels: small black text, no bubble, on line ends / box corners. */
+.chart-tag.tag-plain.agent-line-text {
+  background: #ffffff;
+  border: none;
+  box-shadow: none;
+  padding: 0 3px;
+  font-size: 8px;
+  font-weight: normal;
+  color: #000000;
+}
+.chart-tag.tag-plain.agent-box-text {
+  background: rgba(255, 255, 255, 0.9);
+  border: none;
+  box-shadow: none;
+  padding: 1px 3px;
+  font-size: 8px;
+  font-weight: normal;
+  color: #000000;
+}
 /* Position-box tags (LONG/SHORT, TP, SL): plain 10px text, right side. */
 .chart-tag.tag-pos {
   background: transparent;

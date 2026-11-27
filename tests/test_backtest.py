@@ -105,6 +105,73 @@ def test_a_synthesized_timeframe_is_built_from_the_frozen_m15():
     assert m45.index[-1] + pd.Timedelta(seconds=TF_SECONDS["M45"]) <= pd.Timestamp(as_of)
 
 
+def test_replay_feed_marks_the_frozen_window_as_completed(monkeypatch):
+    """A frozen newest candle is closed, even though live offset zero is not."""
+    import agentic.feed as feed_module
+    from backtest.historical import build_feed
+    from agentic.renderer import Renderer
+
+    rows = _flat(3)
+    frame = _frame(rows)
+    payload = {
+        "symbol": "XAUUSDm", "timeframe": "M15", "levels": [],
+        "atr": 1.0, "current_price": float(frame.close.iloc[-1]),
+        "price_basis": "live",
+    }
+    candles = {
+        "symbol": "XAUUSDm", "timeframe": "M15",
+        "candles": [
+            {"time": int(ts.timestamp()), "open": r[0], "high": r[1],
+             "low": r[2], "close": r[3], "volume": 1}
+            for ts, r in zip(frame.index, rows)
+        ],
+    }
+    monkeypatch.setattr(feed_module, "default_provider", lambda: lambda **_: payload)
+    monkeypatch.setattr(feed_module, "default_candles_provider", lambda: lambda **_: candles)
+
+    feed = build_feed(FrozenLoader("XAUUSDm", {"M15": frame}, _freeze_after(frame, "M15", 3)))
+    snapshot = feed.snapshot("XAUUSDm", "M15", families=[], bars=3)
+    bars = feed.bars("XAUUSDm", "M15", bars=3)
+    context = Renderer._bars_context(
+        bars, current_bar_may_be_open=(snapshot.price_basis == "live")
+    )
+
+    assert snapshot.price_basis == "window_end"
+    assert context["latest_completed_bar"]["time"] == context["latest_bar"]["time"]
+
+
+def test_replay_service_uses_the_frozen_decision_clock(monkeypatch, tmp_path):
+    from backtest.replay import build_service
+    import agent_service
+    import agentic.renderer
+
+    captured = {}
+
+    class DummyService:
+        def __init__(self, config, **kwargs):
+            captured["clock"] = kwargs["clock"]
+
+        def _resolve_orders(self, _source):
+            pass
+
+    class DummyRenderer:
+        def __init__(self, **kwargs):
+            pass
+
+    as_of = T0 + timedelta(days=2)
+    replay_clock = lambda: as_of
+    monkeypatch.setattr(agent_service, "AgentService", DummyService)
+    monkeypatch.setattr(agent_service, "build_client", lambda _config: object())
+    monkeypatch.setattr(agentic.renderer, "Renderer", DummyRenderer)
+
+    build_service(
+        symbol="XAUUSDm", model="model", api_base="https://example.invalid/v1",
+        api_key_env="", workdir=str(tmp_path), clock=replay_clock,
+    )
+
+    assert captured["clock"]() == as_of
+
+
 # --------------------------------------------------------------------------- #
 # The scanner
 # --------------------------------------------------------------------------- #

@@ -17,7 +17,7 @@ import re
 import threading
 import time
 import uuid
-from dataclasses import fields as dc_fields
+from dataclasses import fields as dc_fields, replace
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple, Union
 
@@ -27,6 +27,7 @@ from agentic.models import (
     AgentMode,
     Budget,
     ChartType,
+    Drawing,
     Layout,
     LevelStatus,
     Proposal,
@@ -579,6 +580,129 @@ class ContextStore:
                 self._touch()
                 return proposal
         raise StoreError("unknown_proposal", f"no proposal {proposal_id!r}")
+
+    # ------------------------------------------------------------------ drawings
+
+    def _drawing_idempotency_key(self, drawing: Drawing) -> str:
+        """Stable key for deduping identical drawings within a short window."""
+        points = sorted(
+            (float(p.get("time", 0)), float(p.get("price", 0))) for p in (drawing.points or [])
+        )
+        return f"{drawing.type}:{drawing.timeframe}:{points}:{drawing.text}"
+
+    def add_drawing(self, drawing: Drawing, now: Optional[datetime] = None) -> Drawing:
+        """Add an agent drawing to the store.
+
+        Enforces the 50-drawing cap (evicts oldest), TTL bounds (default 24h,
+        max 168h), and dedupes identical drawings created within 5 minutes.
+        Returns the stored drawing (with id and timestamps filled in).
+        """
+        now = _as_aware(now or self._clock())
+        self._roll_windows(now)
+
+        try:
+            validate_timeframe(drawing.timeframe)
+        except ValueError as exc:
+            raise StoreError("invalid_timeframe", str(exc))
+
+        if drawing.type not in ("line", "box", "text"):
+            raise StoreError("invalid_drawing_type", 'type must be one of "line", "box", "text"')
+
+        for p in drawing.points or []:
+            if "time" not in p or "price" not in p:
+                raise StoreError("invalid_point", "each point needs time and price")
+            try:
+                float(p["time"]); float(p["price"])
+            except (TypeError, ValueError):
+                raise StoreError("invalid_point", "point time and price must be finite numbers")
+
+        ttl = float((drawing.style or {}).get("ttl_hours", 24.0) or 24.0)
+        if ttl <= 0:
+            raise StoreError("invalid_ttl", "ttl_hours must be > 0")
+        if ttl > 168.0:
+            raise StoreError("ttl_beyond_max", "ttl_hours 168h cap exceeded")
+
+        # Dedupe: identical drawing created within 5 minutes is a no-op.
+        key = self._drawing_idempotency_key(drawing)
+        cutoff = now - timedelta(minutes=5)
+        for existing in self.data.drawings:
+            if existing.created_at and _as_aware(existing.created_at) >= cutoff:
+                if self._drawing_idempotency_key(existing) == key:
+                    return existing
+
+        # Cap: evict oldest when over 50.
+        while len(self.data.drawings) >= 50:
+            self.data.drawings.pop(0)
+
+        created = Drawing(
+            id=_new_id("dr"),
+            type=drawing.type,
+            timeframe=drawing.timeframe,
+            points=dict(drawing.points) if isinstance(drawing.points, dict) else list(drawing.points),
+            text=str(drawing.text or ""),
+            style=dict(drawing.style or {}),
+            created_at=now,
+            expires_at=now + timedelta(hours=ttl),
+            source="agent",
+            reason=str(drawing.reason or ""),
+        )
+        self.data.drawings.append(created)
+        self._touch()
+        return created
+
+    def remove_drawing(self, drawing_id: str) -> Drawing:
+        """Remove a drawing by id. Raises if unknown."""
+        for i, drawing in enumerate(self.data.drawings):
+            if drawing.id == drawing_id:
+                removed = self.data.drawings.pop(i)
+                self._touch()
+                return removed
+        raise StoreError("unknown_drawing", f"no drawing {drawing_id!r}")
+
+    def set_drawing_lock(
+        self, locked: bool, drawing_id: Optional[str] = None,
+    ) -> List[Drawing]:
+        """Lock one drawing across timeframes, or set every active drawing."""
+        active_ids = {drawing.id for drawing in self.open_drawings()}
+        if drawing_id is not None and drawing_id not in active_ids:
+            raise StoreError("unknown_drawing", f"no active drawing {drawing_id!r}")
+        changed: List[Drawing] = []
+        updated: List[Drawing] = []
+        for drawing in self.data.drawings:
+            matches = drawing.id == drawing_id if drawing_id is not None else drawing.id in active_ids
+            if matches and drawing.locked != bool(locked):
+                drawing = replace(drawing, locked=bool(locked))
+                changed.append(drawing)
+            updated.append(drawing)
+        if changed:
+            self.data.drawings = updated
+            self._touch()
+        return changed
+
+    def clear_drawings(self) -> int:
+        """Remove all agent drawings. Returns the count removed."""
+        count = len(self.data.drawings)
+        self.data.drawings = []
+        if count:
+            self._touch()
+        return count
+
+    def open_drawings(self, now: Optional[datetime] = None) -> List[Drawing]:
+        """Return non-expired, non-removed drawings."""
+        now = _as_aware(now or self._clock())
+        return [
+            d for d in self.data.drawings
+            if not d.expires_at or _as_aware(d.expires_at) > now
+        ]
+
+    def expire_drawings(self, now: Optional[datetime] = None) -> List[Drawing]:
+        """Retire expired drawings. Returns them (silently — no turn emitted)."""
+        now = _as_aware(now or self._clock())
+        expired = [d for d in self.data.drawings if d.expires_at and _as_aware(d.expires_at) <= now]
+        if expired:
+            self.data.drawings = [d for d in self.data.drawings if d not in expired]
+            self._touch()
+        return expired
 
     def record_proposal_execution(
         self,

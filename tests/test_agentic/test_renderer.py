@@ -142,7 +142,8 @@ def test_manifest_has_the_spec_shape():
 
     assert set(manifest) == {
         "render_id", "symbol", "timeframe", "window", "rendered_at",
-        "price_range", "hidden_levels", "image", "tags",
+        "price_range", "hidden_levels", "image", "tags", "bars_context",
+        "agent_drawings",
     }
     assert manifest["hidden_levels"] == 0   # nothing below the ray budget here
     assert manifest["symbol"] == "XAUUSDm"
@@ -902,7 +903,16 @@ def test_zone_styles_match_the_requested_paper_chart():
     )
 
 
-def test_agent_chart_keeps_eight_bars_of_clear_space_on_the_right():
+def test_agent_chart_keeps_three_time_grid_cells_on_the_right():
     from agentic.renderer import Renderer
 
-    assert Renderer._x_limits(50) == (-1, 57)
+    assert Renderer._x_limits(50) == (-1, 65)
+    assert Renderer._x_limits(180) == (-1, 234)
+
+
+def test_agent_chart_reserves_five_bottom_and_one_top_price_grid_cells():
+    from agentic.renderer import Renderer
+
+    low, high = Renderer._price_limits((100.0, 200.0))
+    assert low == approx(100.0 - 5.0 * (100.0 / 19.0))
+    assert high == approx(200.0 + (100.0 / 19.0))

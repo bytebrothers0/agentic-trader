@@ -52,7 +52,7 @@ carries the human description the feed copies from the detector's ``desc``.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Set, Tuple
 
 from agentic._time import as_aware
@@ -92,6 +92,12 @@ class LookupRecord(Serde):
     variant: str = ""
     inside_bars: int = 0
     target: Optional[float] = None
+    #: Detector lifecycle and sweep evidence. For CRT, MANIPULATED means the
+    #: sweep candle has already closed back inside the range (the EM01 trigger).
+    state: str = ""
+    event_at: Optional[str] = None
+    sweep_amount: Optional[float] = None
+    triggered: bool = False
 
 
 @dataclass
@@ -148,6 +154,13 @@ def level_view(
     """
     points, atr_distance = _distances(level.price, current_price, atr)
     formed_at = as_aware(level.formed_at)
+    raw_event_at = level.attrs.get("start_time")
+    try:
+        event_at = datetime.fromtimestamp(int(raw_event_at), tz=timezone.utc).isoformat()
+    except (TypeError, ValueError, OverflowError, OSError):
+        event_at = None
+    state = str(level.attrs.get("state", "") or "")
+    triggered = level.family == "crt" and state.upper() in {"MANIPULATED", "DISTRIBUTED"}
     return {
         "level_key": level.level_key,
         "tag": tag,
@@ -167,6 +180,10 @@ def level_view(
         "variant": level.variant,
         "inside_bars": level.inside_bars,
         "target": level.target,
+        "state": state,
+        "event_at": event_at,
+        "sweep_amount": level.attrs.get("sweep_amount"),
+        "triggered": triggered,
     }
 
 

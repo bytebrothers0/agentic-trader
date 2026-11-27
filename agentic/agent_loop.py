@@ -85,7 +85,7 @@ MAX_TOOL_ROUNDS = 7
 # (config.settings AGENT_MAX_TOOL_ROUNDS, shipped at 400 for the staged MNSR
 # workflow) would let a chatty model grind through minutes of tool rounds per
 # message; the chat turn caps its own leash below, regardless of those settings.
-CHAT_MAX_TOOL_ROUNDS = 4       # model round-trips per chat turn
+CHAT_MAX_TOOL_ROUNDS = 8       # allow chart observe/preview/confirm workflows to finish
 CHAT_MAX_TOOL_CALLS = 10       # executed tool calls per chat turn
 CHAT_MAX_RENDERS = 2           # chart renders per chat turn
 
@@ -214,11 +214,32 @@ def _has_thesis_tool_call(log: Sequence[Dict[str, Any]]) -> bool:
     return False
 
 
-def _workflow_state(log: Sequence[Dict[str, Any]], output: Any = None) -> Dict[str, bool]:
+def _has_proposal_tool_call(log: Sequence[Dict[str, Any]]) -> bool:
+    """Whether this turn already committed a proposal through its tool."""
+    return any(
+        ((entry or {}).get("call") or {}).get("name") == "propose_trade"
+        and ((entry or {}).get("result") or {}).get("ok", True)
+        for entry in (log or ())
+    )
+
+
+def _has_watch_tool_call(log: Sequence[Dict[str, Any]]) -> bool:
+    return any(
+        ((entry or {}).get("call") or {}).get("name") == "add_watch"
+        and ((entry or {}).get("result") or {}).get("ok", True)
+        for entry in (log or ())
+    )
+
+
+def _workflow_state(
+    log: Sequence[Dict[str, Any]], output: Any = None, *, entry_timeframe: str = ""
+) -> Dict[str, bool]:
     """Return the concrete perception/action milestones completed this turn."""
     entries = list(log or ())
     view_at: Dict[str, int] = {}
-    entry_tf: str = ""
+    first_view_at: Dict[str, int] = {}
+    families_at: Dict[str, List[str]] = {}
+    entry_tf = str(entry_timeframe or "").upper()
     for index, entry in enumerate(entries):
         call = (entry or {}).get("call") or {}
         result = (entry or {}).get("result") or {}
@@ -226,11 +247,14 @@ def _workflow_state(log: Sequence[Dict[str, Any]], output: Any = None) -> Dict[s
         if call.get("name") == "set_view" and result.get("ok", True):
             timeframe = str(view.get("timeframe") or "").upper()
             if view.get("layout", "single") == "single" and len(view.get("families") or []) <= 3:
-                if timeframe not in view_at:
+                first_view_at.setdefault(timeframe, index)
+                families_at[timeframe] = [str(family).lower() for family in (view.get("families") or [])]
+                if not entry_tf and timeframe not in {"W1", "D1", "H4", "H1"}:
                     entry_tf = timeframe  # first timeframe viewed is the entry timeframe
                 view_at[timeframe] = index
 
     rendered_at: Dict[str, int] = {}
+    first_rendered_at: Dict[str, int] = {}
     for index, entry in enumerate(entries):
         call = (entry or {}).get("call") or {}
         result = (entry or {}).get("result") or {}
@@ -238,14 +262,16 @@ def _workflow_state(log: Sequence[Dict[str, Any]], output: Any = None) -> Dict[s
             continue
         manifest = ((result.get("result") or {}).get("manifest") or {})
         timeframe = str(manifest.get("timeframe") or "").upper()
+        if timeframe in first_view_at and index > first_view_at[timeframe]:
+            first_rendered_at.setdefault(timeframe, index)
         if timeframe in view_at and index > view_at[timeframe]:
             rendered_at[timeframe] = index
-    confirm_tf = next((tf for tf in ("H4", "H1") if tf in rendered_at), "")
+    confirm_tf = next((tf for tf in ("H4", "H1") if tf in first_rendered_at), "")
     last_required_render = max(
-        [rendered_at[tf] for tf in ("W1", "D1", confirm_tf) if tf in rendered_at],
+        [first_rendered_at[tf] for tf in ("W1", "D1", confirm_tf) if tf in first_rendered_at],
         default=None,
     )
-    context_complete = all(tf in rendered_at for tf in ("W1", "D1")) and bool(confirm_tf)
+    context_complete = all(tf in first_rendered_at for tf in ("W1", "D1")) and bool(confirm_tf)
     liquidity_lookup_at = next((
         index for index, entry in enumerate(entries)
         if last_required_render is not None
@@ -294,26 +320,69 @@ def _workflow_state(log: Sequence[Dict[str, Any]], output: Any = None) -> Dict[s
         and ((entry or {}).get("result") or {}).get("ok", True)
         for entry in entries
     )
-    entry_view = bool(entry_tf)
+    entry_view = bool(entry_tf) and entry_tf in view_at
     entry_render = bool(entry_tf) and entry_tf in rendered_at
+    entry_crt_lookup = any(
+        index > rendered_at.get(entry_tf, len(entries))
+        and ((entry or {}).get("call") or {}).get("name") == "level_lookup"
+        and str((((entry or {}).get("call") or {}).get("arguments") or {}).get("family") or "").lower() == "crt"
+        and str((((entry or {}).get("call") or {}).get("arguments") or {}).get("timeframe") or "").upper() == entry_tf
+        and ((entry or {}).get("result") or {}).get("ok", True)
+        for index, entry in enumerate(entries)
+    ) if entry_tf and entry_render else False
+    # EM01/EM02 CRT formations are assessed on D1/H4; M15 is the entry chart.
+    # Do not force a second CRT detector lookup on the entry timeframe.
+    entry_crt_selected = "crt" in families_at.get(entry_tf, []) and entry_tf != "M15"
+    crt_entry_requires_candles = (
+        entry_tf == "M15"
+        and ("crt" in families_at.get("D1", []) or "crt" in families_at.get("H4", []))
+    )
+    # EM02 doctrine: when D1 and/or H4 show an inside_bar CRT swept by the same
+    # M15 move, verify each exact level_key with `level_lookup crt` before
+    # picking the primary range. Only require the lookup for a HTF that was
+    # actually viewed with the crt family.
+    crt_htf_viewed: Dict[str, bool] = {}
+    crt_htf_lookup: Dict[str, bool] = {}
+    for _tf in ("D1", "H4"):
+        crt_htf_viewed[_tf] = "crt" in families_at.get(_tf, [])
+        crt_htf_lookup[_tf] = any(
+            ((entry or {}).get("call") or {}).get("name") == "level_lookup"
+            and str((((entry or {}).get("call") or {}).get("arguments") or {}).get("family") or "").lower() == "crt"
+            and str((((entry or {}).get("call") or {}).get("arguments") or {}).get("timeframe") or "").upper() == _tf
+            and ((entry or {}).get("result") or {}).get("ok", True)
+            for entry in entries
+        )
+    entry_candle_lookup = any(
+        index > rendered_at.get(entry_tf, len(entries))
+        and ((entry or {}).get("call") or {}).get("name") == "candle_lookup"
+        and str((((entry or {}).get("call") or {}).get("arguments") or {}).get("timeframe") or "").upper() == entry_tf
+        and ((entry or {}).get("result") or {}).get("ok", True)
+        for index, entry in enumerate(entries)
+    ) if entry_tf and entry_render else False
     return {
         "context_view": context_complete,
         "render": context_complete,
         "w1_view": "W1" in view_at,
-        "w1_render": "W1" in rendered_at,
+        "w1_render": "W1" in first_rendered_at,
         "d1_view": "D1" in view_at,
-        "d1_render": "D1" in rendered_at,
+        "d1_render": "D1" in first_rendered_at,
         # Selecting the confirmation timeframe and rendering it are separate
         # workflow milestones. If both depend on ``rendered_at``, the required
         # tool remains set_view_confirm after a successful set_view and the
         # model loops on the same timeframe forever.
         "confirm_view": any(tf in view_at for tf in ("H4", "H1")),
-        "confirm_render": bool(confirm_tf),
+        "confirm_render": bool(confirm_tf) and confirm_tf in first_rendered_at,
         "liquidity_lookup": liquidity_lookup_at is not None,
         "pin": pin_done,
         "entry_view": entry_view,
         "entry_render": entry_render,
         "entry_tf": entry_tf,
+        "entry_crt_selected": entry_crt_selected,
+        "entry_crt_lookup": entry_crt_lookup,
+        "entry_candle_lookup": entry_candle_lookup,
+        "crt_entry_requires_candles": crt_entry_requires_candles,
+        "crt_htf_viewed": crt_htf_viewed,
+        "crt_htf_lookup": crt_htf_lookup,
         "action": proposal_done or watch_done,
         "liquidity_found": bool(liquidity_matches),
         "confirm_tf": confirm_tf,
@@ -357,37 +426,95 @@ def _workflow_pin_candidate(log: Sequence[Dict[str, Any]]) -> Optional[Dict[str,
 
 
 def _required_workflow_tool(
-    log: Sequence[Dict[str, Any]], output: Any = None, *, require_watch: bool = True
+    log: Sequence[Dict[str, Any]], output: Any = None, *, require_watch: bool = True,
+    entry_timeframe: str = "",
 ) -> str:
     """The turn cannot finish until the strategy's minimum inspection is done."""
-    state = _workflow_state(log, output)
+    state = _workflow_state(log, output, entry_timeframe=entry_timeframe)
 
-    # Count how many renders have succeeded at all. Once any render succeeded,
-    # consider required renders done — the model has seen the chart. Forcing
-    # more renders just loops and burns tokens.
-    total_renders = sum(
-        1 for entry in list(log or ())
+    # Bound retries per timeframe. A successful W1 render must not accidentally
+    # mark D1/H4 rendered, and a model that repeatedly requests the wrong view
+    # must not consume the whole turn budget.
+    MAX_SET_VIEW_ATTEMPTS = 3
+    MAX_RENDER_ATTEMPTS = 3
+
+    view_attempts: Dict[str, int] = {}
+    render_attempts: Dict[str, int] = {}
+    current_tf = ""
+    confirm_attempts = 0
+    d1_render_index = next((
+        index for index, entry in enumerate(log or ())
         if ((entry or {}).get("call") or {}).get("name") == "render"
+        and str((((entry or {}).get("result") or {}).get("result") or {}).get("manifest", {}).get("timeframe") or "").upper() == "D1"
         and ((entry or {}).get("result") or {}).get("ok", True)
-    )
+    ), -1)
+    for index, entry in enumerate(list(log or ())):
+        call = (entry or {}).get("call") or {}
+        result = (entry or {}).get("result") or {}
+        name = str(call.get("name") or "")
+        args = call.get("arguments") or {}
+        if name == "set_view":
+            requested_tf = str(args.get("timeframe") or "").upper()
+            view_result = result.get("result") or {}
+            actual_tf = str(view_result.get("timeframe") or requested_tf).upper()
+            current_tf = actual_tf or current_tf
+            if requested_tf:
+                view_attempts[requested_tf] = view_attempts.get(requested_tf, 0) + 1
+                if index > d1_render_index and d1_render_index >= 0 and actual_tf not in {"H4", "H1"}:
+                    confirm_attempts += 1
+        elif name == "render":
+            manifest = (result.get("result") or {}).get("manifest") or {}
+            rendered_tf = str(manifest.get("timeframe") or current_tf).upper()
+            if rendered_tf:
+                render_attempts[rendered_tf] = render_attempts.get(rendered_tf, 0) + 1
+
+    def missing_view(step: str, timeframe: str, rendered: bool) -> str:
+        timeframe = str(timeframe or "").upper()
+        if step not in {"set_view_w1", "set_view_d1", "set_view_confirm"}:
+            step = f"set_view_entry:{timeframe}"
+        view_key = {"W1": "w1_view", "D1": "d1_view"}.get(timeframe)
+        view_done = bool(state.get(view_key)) if view_key else timeframe in {"H4", "H1"} and state["confirm_view"]
+        if not view_done:
+            if view_attempts.get(timeframe, 0) >= MAX_SET_VIEW_ATTEMPTS:
+                return ""  # bounded skip after a consistently unavailable view
+            return step
+        render_key = {"W1": "w1_render", "D1": "d1_render"}.get(timeframe)
+        render_done = bool(state.get(render_key)) if render_key else (state["confirm_render"] if timeframe in {"H4", "H1"} else state["entry_render"])
+        if not render_done and render_attempts.get(timeframe, 0) < MAX_RENDER_ATTEMPTS:
+            return "render"
+        return ""
 
     if not state["w1_view"]:
-        return "set_view_w1"
-    if not state["w1_render"] and total_renders == 0:
-        return "render"
-    if total_renders > 0:
+        step = missing_view("set_view_w1", "W1", False)
+        if step:
+            return step
+        state["w1_view"] = state["w1_render"] = True
+    if not state["w1_render"]:
+        step = missing_view("set_view_w1", "W1", True)
+        if step:
+            return step
         state["w1_render"] = True
     if not state["d1_view"]:
-        return "set_view_d1"
-    if not state["d1_render"] and total_renders == 0:
-        return "render"
-    if total_renders > 0:
+        step = missing_view("set_view_d1", "D1", False)
+        if step:
+            return step
+        state["d1_view"] = state["d1_render"] = True
+    if not state["d1_render"]:
+        step = missing_view("set_view_d1", "D1", True)
+        if step:
+            return step
         state["d1_render"] = True
     if not state["confirm_view"]:
-        return "set_view_confirm"
-    if not state["confirm_render"] and total_renders == 0:
-        return "render"
-    if total_renders > 0:
+        if (view_attempts.get("H4", 0) + view_attempts.get("H1", 0) + confirm_attempts
+                >= MAX_SET_VIEW_ATTEMPTS):
+            state["confirm_view"] = state["confirm_render"] = True
+        else:
+            return "set_view_confirm"
+    if not state["confirm_render"]:
+        confirm_tf = str(state.get("confirm_tf") or "H4").upper()
+        step = missing_view("set_view_confirm", confirm_tf, True)
+        if step:
+            return step
         state["confirm_render"] = True
     if not state["liquidity_lookup"]:
         return "level_lookup"
@@ -406,7 +533,7 @@ def _required_workflow_tool(
             return "add_pin"
     # After HTF context + liquidity, return to the entry timeframe to evaluate
     # the entry trigger (e.g. M15 CRT sweep/close-back) before concluding.
-    entry_tf = str(state.get("entry_tf") or "")
+    entry_tf = str(state.get("entry_tf") or "").upper()
     if entry_tf and not state.get("entry_render"):
         # If set_view_entry was already called but not rendered, render now —
         # don't loop on set_view_entry forever.
@@ -423,11 +550,39 @@ def _required_workflow_tool(
                 entry_viewed = True
                 break
         if entry_viewed:
-            return "render"
+            return "render" if render_attempts.get(entry_tf, 0) < MAX_RENDER_ATTEMPTS else ""
+        if view_attempts.get(entry_tf, 0) >= MAX_SET_VIEW_ATTEMPTS:
+            return ""
         return f"set_view_entry:{entry_tf}"
+    if entry_tf and state.get("entry_crt_selected") and not state.get("entry_crt_lookup"):
+        return f"entry_crt_lookup:{entry_tf}"
+    # EM02 doctrine: verify each D1/H4 inside_bar CRT level_key before picking
+    # the primary range. Require level_lookup crt per HTF that was viewed with
+    # the crt family and not yet looked up (D1 first, then H4).
+    for _tf in ("D1", "H4"):
+        if state["crt_htf_viewed"].get(_tf) and not state["crt_htf_lookup"].get(_tf):
+            return f"entry_crt_lookup:{_tf}"
+    if (entry_tf and state.get("entry_render") and state.get("crt_entry_requires_candles")
+            and not state.get("entry_candle_lookup")):
+        return "candle_lookup"
     if require_watch and not state["action"]:
         return "add_watch"
     return ""
+
+
+def _proposal_completes_workflow(
+    log: Sequence[Dict[str, Any]],
+    output: Any = None,
+    *,
+    require_watch: bool = True,
+    entry_timeframe: str = "",
+) -> bool:
+    """A saved proposal or watch ends the loop after all required inspection is complete."""
+    if not (_has_proposal_tool_call(log) or _has_watch_tool_call(log)) or not _has_thesis_tool_call(log):
+        return False
+    return not _required_workflow_tool(
+        log, output, require_watch=require_watch, entry_timeframe=entry_timeframe
+    )
 
 
 def _workflow_tools(registry: ToolRegistry, required: str) -> List[Dict[str, Any]]:
@@ -440,10 +595,22 @@ def _workflow_tools(registry: ToolRegistry, required: str) -> List[Dict[str, Any
             schema["properties"]["timeframe"]["enum"] = ["H4", "H1"]
             schema["required"] = ["timeframe", "families"]
         elif required.startswith("set_view_entry:"):
-            # Dynamic entry timeframe (e.g. M15) with CRT+liquidity families
+            # Dynamic entry timeframe; let the model choose a focused family
+            # group instead of forcing every view to carry CRT+BOS+liquidity.
             entry_tf = required.split(":", 1)[1]
             schema["properties"]["timeframe"]["enum"] = [entry_tf]
-            schema["properties"]["families"]["enum"] = [["crt", "bos", "liquidity"]]
+            schema["properties"]["families"].pop("enum", None)
+            schema["properties"]["families"]["maxItems"] = 3
+            schema["properties"]["families"]["description"] = (
+                "Choose only families needed for the entry candidate. For CRT models EM01/EM02, "
+                "do not include CRT on M15; use [] for a plain M15 price-action view after "
+                "identifying the D1/H4 CRT range. Request other evidence in a later focused view."
+            )
+            schema["properties"]["bars"]["enum"] = [20]
+            schema["properties"]["bars"]["description"] = (
+                "Use this focused 20-candle chart to inspect the entry trigger. The initial "
+                "plain 180-candle chart already provides broader context."
+            )
             schema["required"] = ["timeframe", "families"]
         else:
             timeframe = {"set_view_w1": "W1", "set_view_d1": "D1"}.get(required)
@@ -454,6 +621,19 @@ def _workflow_tools(registry: ToolRegistry, required: str) -> List[Dict[str, Any
         schema = by_name["level_lookup"]["parameters"]
         schema["properties"]["family"]["enum"] = ["liquidity"]
         schema["required"] = ["family"]
+    elif required.startswith("entry_crt_lookup:"):
+        timeframe = required.split(":", 1)[1].upper()
+        schema = by_name["level_lookup"]["parameters"]
+        schema["properties"]["family"]["enum"] = ["crt"]
+        schema["properties"]["timeframe"]["enum"] = [timeframe]
+        schema["required"] = ["family", "timeframe"]
+    elif required == "candle_lookup":
+        entry_tf = "M15"
+        schema = by_name["candle_lookup"]["parameters"]
+        schema["properties"]["timeframe"]["enum"] = [entry_tf]
+        schema["properties"]["from_index"]["enum"] = [0]
+        schema["properties"]["to_index"]["enum"] = [19]
+        schema["required"] = ["timeframe", "from_index", "to_index"]
     elif required == "add_pin":
         schema = by_name["add_pin"]["parameters"]
         schema["required"] = ["level_key", "timeframe", "reason"]
@@ -465,6 +645,8 @@ def _tool_choice(name: str) -> Dict[str, Dict[str, str]]:
         name = "set_view"
     elif name.startswith("set_view_entry:"):
         name = "set_view"
+    elif name.startswith("entry_crt_lookup:"):
+        name = "level_lookup"
     return {"type": "function", "function": {"name": name}}
 
 
@@ -819,6 +1001,7 @@ class AgentLoop:
         activity: Optional[Callable[[str, Dict[str, Any]], None]] = None,
         leash: Optional[Callable[[], Dict[str, int]]] = None,
         families: Optional[Callable[[], Sequence[str]]] = None,
+        drawing_tools: Optional[Callable[[], Sequence[str]]] = None,
         checkpoint: Optional[Callable[[Optional[Dict[str, Any]]], None]] = None,
     ):
         self.store = store
@@ -836,6 +1019,9 @@ class AgentLoop:
         # on the next turn without a restart. ``None`` (no callable) = all
         # families — the shipped default and the degraded fallback.
         self._families_of = families
+        # The operator's enabled drawing tools (settings tab), injected the same
+        # way: read fresh at each turn start. ``None`` = every drawing tool.
+        self._drawing_tools_of = drawing_tools
         self._checkpoint = checkpoint
         # The operator's strategy (strategies/*.md via agentic.strategy), fixed
         # for this loop's lifetime: a turn never mixes strategies.
@@ -861,6 +1047,19 @@ class AgentLoop:
             return None
         try:
             return list(self._families_of())
+        except Exception:  # noqa: BLE001 — a broken knob must not brick a turn
+            return None
+
+    def _enabled_drawing_tools(self) -> Optional[List[str]]:
+        """The operator's enabled drawing tools for this turn.
+
+        Read fresh from the injected callable (settings tab state). A broken
+        callable degrades to ``None`` — every drawing tool.
+        """
+        if self._drawing_tools_of is None:
+            return None
+        try:
+            return list(self._drawing_tools_of())
         except Exception:  # noqa: BLE001 — a broken knob must not brick a turn
             return None
 
@@ -1036,7 +1235,8 @@ class AgentLoop:
                     recoverable=self._checkpoint is not None,
                 )
             required_before_call = _required_workflow_tool(
-                log, deferred_output, require_watch=require_watch
+                log, deferred_output, require_watch=require_watch,
+                entry_timeframe=str((request.briefing or {}).get("entry_timeframe") or ""),
             ) if require_watch else ""
             if required_before_call:
                 request.tools = _workflow_tools(registry, required_before_call)
@@ -1117,9 +1317,11 @@ class AgentLoop:
                     # structured thesis it was cut off before producing.
                     break
                 required = _required_workflow_tool(
-                    log, deferred_output, require_watch=require_watch
+                    log, deferred_output, require_watch=require_watch,
+                    entry_timeframe=str((request.briefing or {}).get("entry_timeframe") or ""),
                 ) if require_watch else ""
-                if required in {"level_lookup", "add_pin", "add_watch"} and round_index + 1 < start_round + rounds:
+                if (required in {"level_lookup", "candle_lookup", "add_pin", "add_watch"}
+                        or required.startswith("entry_crt_lookup:")) and round_index + 1 < start_round + rounds:
                     fallback_call: Optional[ToolCall] = None
                     if required == "level_lookup":
                         view = self.store.data.view
@@ -1128,6 +1330,20 @@ class AgentLoop:
                             call_id=new_id("workflow_lookup"),
                             name="level_lookup",
                             arguments={"family": "liquidity", "timeframe": context_tf},
+                        )
+                    elif required.startswith("entry_crt_lookup:"):
+                        entry_tf = required.split(":", 1)[1].upper()
+                        fallback_call = ToolCall(
+                            call_id=new_id("workflow_crt_lookup"),
+                            name="level_lookup",
+                            arguments={"family": "crt", "timeframe": entry_tf},
+                        )
+                    elif required == "candle_lookup":
+                        entry_tf = str((request.briefing or {}).get("entry_timeframe") or self.store.data.view.timeframe).upper()
+                        fallback_call = ToolCall(
+                            call_id=new_id("workflow_candles"),
+                            name="candle_lookup",
+                            arguments={"timeframe": entry_tf, "from_index": 0, "to_index": 19},
                         )
                     elif required == "add_pin":
                         candidate = _workflow_pin_candidate(log)
@@ -1176,10 +1392,13 @@ class AgentLoop:
                         request.tool_choice = "auto"
                         workflow_action = {
                             "level_lookup": "The system looked up the required context liquidity family.",
+                            "entry_crt_lookup": "The system looked up exact CRT state and sweep evidence on the entry timeframe.",
+                            "candle_lookup": "The system retrieved exact timestamped OHLC for the entry timeframe.",
                             "add_pin": "The system pinned the nearest live/swept higher-timeframe liquidity level.",
                             "add_watch": "The system added a conservative watch because no trade proposal or watch was returned before the required workflow step ended.",
                         }
-                        request.briefing["workflow_action"] = workflow_action[fallback_call.name]
+                        action_key = "entry_crt_lookup" if required.startswith("entry_crt_lookup:") else fallback_call.name
+                        request.briefing["workflow_action"] = workflow_action[action_key]
                         if self._checkpoint is not None:
                             self._checkpoint({
                                 "turn_id": request.turn_id, "trigger": request.trigger,
@@ -1216,7 +1435,55 @@ class AgentLoop:
                 break
             results: List[ToolResult] = []
             made: List[ToolCall] = []
+            completed_action = False
             for call in reply.tool_calls:
+                if call.name == "level_lookup" and (
+                    required_before_call == "level_lookup"
+                    or required_before_call.startswith("entry_crt_lookup:")
+                ):
+                    args = dict(call.arguments or {})
+                    # Gateways may ignore constrained tool schemas and submit a
+                    # level_key lookup for the wrong family. Enforce the staged
+                    # evidence query so the workflow cannot loop on that mismatch.
+                    if required_before_call == "level_lookup":
+                        family = "liquidity"
+                        expected_tf = str(args.get("timeframe") or self.store.data.view.timeframe).upper()
+                    else:
+                        family = "crt"
+                        expected_tf = required_before_call.split(":", 1)[1].upper()
+                    args = {
+                        key: args[key]
+                        for key in ("near_price", "radius")
+                        if args.get(key) is not None
+                    }
+                    args.update(family=family, timeframe=expected_tf)
+                    call = ToolCall(call_id=call.call_id, name=call.name, arguments=args)
+                elif call.name == "set_view" and required_before_call.startswith("set_view"):
+                    args = dict(call.arguments or {})
+                    expected_tf = ""
+                    if required_before_call == "set_view_w1":
+                        expected_tf = "W1"
+                    elif required_before_call == "set_view_d1":
+                        expected_tf = "D1"
+                    elif required_before_call == "set_view_confirm":
+                        requested_tf = str(args.get("timeframe") or "").upper()
+                        expected_tf = requested_tf if requested_tf in {"H4", "H1"} else "H4"
+                    elif required_before_call.startswith("set_view_entry:"):
+                        expected_tf = required_before_call.split(":", 1)[1].upper()
+                        args["bars"] = 20
+                    if expected_tf and str(args.get("timeframe") or "").upper() != expected_tf:
+                        # Some OpenAI-compatible gateways do not consistently
+                        # honor constrained tool enums. Keep the staged workflow
+                        # moving by enforcing only its currently required view.
+                        args["timeframe"] = expected_tf
+                        call = ToolCall(call_id=call.call_id, name=call.name, arguments=args)
+                elif call.name == "candle_lookup" and required_before_call == "candle_lookup":
+                    entry_tf = str((request.briefing or {}).get("entry_timeframe") or self.store.data.view.timeframe).upper()
+                    call = ToolCall(
+                        call_id=call.call_id,
+                        name=call.name,
+                        arguments={"timeframe": entry_tf, "count": 20},
+                    )
                 made.append(call)
                 self._emit_activity(
                     "tool_call",
@@ -1238,12 +1505,48 @@ class AgentLoop:
                     preview=preview[:1200],
                 )
                 results.append(result)
+                # Emit drawing lifecycle events for the SSE panel / chart overlay.
+                if result.ok and call.name in (
+                    "draw_line", "draw_box", "remove_drawing", "clear_drawings",
+                ):
+                    _result_data = result.result or {}
+                    # A draw call first creates a transient preview. Only tell the
+                    # dashboard a drawing was created after confirmation persisted it.
+                    if call.name not in ("draw_line", "draw_box") or _result_data.get("drawing"):
+                        _draw_event = {
+                            "draw_line": "drawing_created",
+                            "draw_box": "drawing_created",
+                            "remove_drawing": "drawing_removed",
+                            "clear_drawings": "drawings_cleared",
+                        }[call.name]
+                        self._emit_activity(
+                            _draw_event,
+                            turn_id=request.turn_id,
+                            call_id=call.call_id,
+                            name=call.name,
+                            drawing=_result_data.get("drawing"),
+                            drawing_id=_result_data.get("id"),
+                            preview_id=_result_data.get("preview_id"),
+                        )
+                # A valid proposal or watch with a saved thesis completes this analysis.
+                # Some model replies append redundant set_view/render calls after
+                # the trade plan; do not let those calls restart the context survey
+                # or consume the remaining round budget.
+                if call.name in {"propose_trade", "add_watch"} and result.ok and _proposal_completes_workflow(
+                    log,
+                    deferred_output,
+                    require_watch=require_watch,
+                    entry_timeframe=str((request.briefing or {}).get("entry_timeframe") or ""),
+                ):
+                    completed_action = True
+                    break
             request.tool_results = list(request.tool_results) + results
             # The calls that produced those results, in the same order: what a
             # real client needs to rebuild the assistant -> tool message pair.
             request.tool_calls_made = list(request.tool_calls_made) + made
             required = _required_workflow_tool(
-                log, deferred_output, require_watch=require_watch
+                log, deferred_output, require_watch=require_watch,
+                entry_timeframe=str((request.briefing or {}).get("entry_timeframe") or ""),
             ) if require_watch else ""
             if required:
                 request.tools = _workflow_tools(registry, required)
@@ -1256,8 +1559,9 @@ class AgentLoop:
                 request.tools = registry.schemas()
                 request.tool_choice = "auto"
             if registry.last_result is not None:
-                request.image_path = registry.last_result.image_path
                 request.manifest = registry.last_result.manifest
+            if registry.latest_image_path:
+                request.image_path = registry.latest_image_path
             if self._checkpoint is not None:
                 self._checkpoint({
                     "turn_id": request.turn_id, "trigger": request.trigger,
@@ -1269,6 +1573,8 @@ class AgentLoop:
                     "last_result": registry.last_result.to_dict() if registry.last_result else None,
                     "notes": registry.notes(),
                 })
+            if completed_action:
+                break
         else:
             truncations.append("rounds")
         if deferred_output:
@@ -1292,9 +1598,17 @@ class AgentLoop:
             if closed is not None:
                 tokens += sum(int(v or 0) for v in (closed.tokens or {}).values())
                 cost += float(closed.cost_usd or 0.0)
-                if closed.output:
+                closed_output = dict(closed.output or {})
+                # Tool writes are authoritative. A closing completion can use a
+                # different candle interpretation or duplicate an already-saved
+                # trade, so it may fill only fields that tools did not commit.
+                if _has_thesis_tool_call(log):
+                    closed_output.pop("thesis", None)
+                if _has_proposal_tool_call(log):
+                    closed_output.pop("proposals", None)
+                if closed_output:
                     merged_output = dict(reply.output or {})
-                    merged_output.update(closed.output)
+                    merged_output.update(closed_output)
                     closed.output = merged_output
                     reply = closed
         return _ToolPhase(
@@ -1399,6 +1713,14 @@ class AgentLoop:
             expired=expired,
             retroactive=retroactive,
         )
+        # Preserve the operator/strategy's chosen entry chart before the staged
+        # context survey switches the store view to W1, D1, and H4/H1.
+        entry_timeframe = str(
+            ((resume_state.get("request") or {}).get("briefing") or {}).get("entry_timeframe")
+            or self.store.data.view.timeframe
+            or "M15"
+        ).upper()
+        briefing["entry_timeframe"] = entry_timeframe
         require_workflow = is_mnsr_strategy(self._playbook)
         # The leash is read once per turn here too: its (optional) ``renders``
         # bound becomes this registry's render budget. A leash without a
@@ -1409,6 +1731,7 @@ class AgentLoop:
         except (TypeError, ValueError):
             render_bound = MAX_RENDERS_PER_TURN
         enabled_families = self._enabled_families()
+        enabled_drawing_tools = self._enabled_drawing_tools()
         saved_render = resume_state.get("last_result")
         if isinstance(saved_render, dict):
             saved_render = RenderResult.from_dict(saved_render)
@@ -1416,6 +1739,7 @@ class AgentLoop:
             self.store, self.feed, self.renderer, clock=self._clock, now=now,
             require_context_view=require_workflow, max_renders=render_bound,
             enabled_families=enabled_families,
+            enabled_drawing_tools=enabled_drawing_tools,
             renders_used=resume_state.get("renders", 0),
             last_result=saved_render,
             notes=resume_state.get("notes") or [],
@@ -1426,7 +1750,9 @@ class AgentLoop:
         # Strategy-required indicator views are then requested and rendered
         # one timeframe at a time through the normal tool loop.
         first_required = (
-            _required_workflow_tool([], {}, require_watch=require_workflow)
+            _required_workflow_tool(
+                [], {}, require_watch=require_workflow, entry_timeframe=entry_timeframe
+            )
             if require_workflow else ""
         )
         request = AgentRequest.from_dict(resume_state["request"]) if resume_state.get("request") else None
@@ -1526,8 +1852,13 @@ class AgentLoop:
         # 5. Output — applying it must never raise out of run_turn. The registry's
         # turn notes come first, then any the model wrote in its output.
         output = dict(phase.reply.output or {})
+        model_notes = output.get("notes") or []
+        if isinstance(model_notes, (str, dict)):
+            model_notes = [model_notes]
+        elif not isinstance(model_notes, (list, tuple)):
+            model_notes = []
         output["notes"] = registry.notes() + [
-            _normalise_note(note, now) for note in (output.get("notes") or [])
+            _normalise_note(note, now) for note in model_notes
         ]
         workflow_missing: List[str] = []
         if require_workflow:
@@ -1620,6 +1951,8 @@ class AgentLoop:
         *,
         now: Optional[datetime] = None,
         activity: Optional[Callable[[str, Dict[str, Any]], None]] = None,
+        chart_action: Optional[Callable[[Dict[str, Any]], Dict[str, Any]]] = None,
+        chart_view_id: str = "",
     ) -> ChatTurnResult:
         """A free-form chat turn: the human asks, the agent answers using tools.
 
@@ -1676,7 +2009,10 @@ class AgentLoop:
 
         self._chat_mode = True
         try:
-            return self._chat_turn_body(message, instant=instant)
+            return self._chat_turn_body(
+                message, instant=instant, chart_action=chart_action,
+                chart_view_id=chart_view_id,
+            )
         finally:
             self._chat_mode = False
             self._activity = original_activity
@@ -1684,7 +2020,11 @@ class AgentLoop:
             if limits_swapped:
                 self.store.set_leash_limits(original_limits)
 
-    def _chat_turn_body(self, message: str, *, instant: datetime) -> ChatTurnResult:
+    def _chat_turn_body(
+        self, message: str, *, instant: datetime,
+        chart_action: Optional[Callable[[Dict[str, Any]], Dict[str, Any]]] = None,
+        chart_view_id: str = "",
+    ) -> ChatTurnResult:
         # Gate: request turns are always allowed.
         refusal = self._gate(Trigger.REQUEST.value, instant)
         if refusal is not None:
@@ -1730,10 +2070,20 @@ class AgentLoop:
             "renders": _cap("renders", MAX_RENDERS_PER_TURN, CHAT_MAX_RENDERS),
         }
 
+        chat_turn_id = new_id("chat")
+
+        def scoped_chart_action(action: Dict[str, Any]) -> Dict[str, Any]:
+            if chart_action is None:
+                raise RuntimeError("no interactive chart is connected")
+            return chart_action({**dict(action or {}), "turn_id": chat_turn_id})
+
         registry = ToolRegistry(
             self.store, self.feed, self.renderer, clock=self._clock, now=instant,
             require_context_view=False, max_renders=chat_leash["renders"],
             enabled_families=self._enabled_families(),
+            enabled_drawing_tools=self._enabled_drawing_tools(),
+            chart_action=scoped_chart_action if chart_action is not None else None,
+            chart_view_id=chart_view_id,
         )
 
         # Conversation memory: the last few chat exchanges ride in the briefing
@@ -1742,7 +2092,7 @@ class AgentLoop:
         briefing["chat_history"] = prompts.chat_history_rows(self.store)
 
         request = AgentRequest(
-            turn_id=new_id("chat"),
+            turn_id=chat_turn_id,
             trigger=Trigger.REQUEST.value,
             trigger_detail=message,
             # The chat persona — NOT the watcher's analysis contract: persona +
@@ -1752,6 +2102,7 @@ class AgentLoop:
             # cannot call.
             system_prompt=prompts.build_chat_system_prompt(
                 playbook=self._playbook, enabled_families=self._enabled_families(),
+                interactive_chart=chart_action is not None,
             ),
             briefing=briefing,
             image_path="",

@@ -130,7 +130,8 @@ def main() -> int:
         print(f"  {i}. [{timeframe}] {direction.upper()} EM03 Liquidity Raid")
         print(f"      Pool:     {pool.liq_type.value} {pool.side.value} @ {float(pool.price):.3f} (size={pool.pool_size})")
         print(f"      Raided:   {pd.Timestamp(df.index[taken_idx])}")
-        print(f"      Shift:    {shift_bos.kind if shift_bos else 'none'} @ {float(shift_bos.price):.3f if shift_bos else 0:.3f}")
+        shift_price = float(shift_bos.price) if shift_bos else 0.0
+        print(f"      Shift:    {shift_bos.kind if shift_bos else 'none'} @ {shift_price:.3f}")
         print(f"      Trade:    entry={entry:.3f}  SL={stop:.3f}  TP={target:.3f}  R:R={rr:.2f}")
         print(f"      State:    {'DISTRIBUTED' if shift_bos else 'LIVE'}")
         print()

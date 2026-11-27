@@ -116,9 +116,10 @@ class RecordingClient:
     provider's ``finish_reason``, and its token split.
     """
 
-    def __init__(self, inner: Any, *, text_limit: int = 6000):
+    def __init__(self, inner: Any, *, text_limit: int = 6000, progress: bool = False):
         self._inner = inner
         self._text_limit = int(text_limit)
+        self._progress = bool(progress)
         self.calls: List[Dict[str, Any]] = []
 
     def complete(self, request: Any):
@@ -146,6 +147,13 @@ class RecordingClient:
                 "briefing_keys": sorted(briefing.keys()) if isinstance(briefing, dict) else [],
             }
         )
+        if self._progress:
+            names = [str(getattr(c, "name", "") or "") for c in calls]
+            print(
+                f"Replay model call {len(self.calls)}: finish={getattr(reply, 'finish_reason', '')!r}; "
+                f"tools={names}; output={bool(getattr(reply, 'output', None))}",
+                flush=True,
+            )
         return reply
 
 
@@ -162,8 +170,11 @@ def build_service(
     mode: str = "live",
     workdir: Optional[str] = None,
     timeout_s: float = 300.0,
+    progress: bool = False,
     render_width: int = 896,
     render_height: int = 504,
+    feed: Any = None,
+    clock: Optional[Callable[[], Any]] = None,
 ):
     """An ``AgentService`` wired to the (already-frozen) server, in its own dirs.
 
@@ -196,11 +207,15 @@ def build_service(
         state_dir=state_dir,
         out_dir=out_dir,
     )
-    recorder = RecordingClient(build_client(config))
+    recorder = RecordingClient(build_client(config), progress=progress)
     service = AgentService(
         config,
-        renderer=Renderer(width=render_width, height=render_height, out_dir=out_dir),
+        feed=feed,
+        renderer=Renderer(
+            width=render_width, height=render_height, out_dir=out_dir, clock=clock
+        ),
         client=recorder,
+        clock=clock,
     )
     # A historical replay may generate proposals, but it must never dispatch
     # them to the live MT5 order path. AGENT_EXECUTE_TRADES is a global runtime
@@ -224,6 +239,7 @@ def run_replay(
     families: Sequence[str] = (),
     workdir: Optional[str] = None,
     timeout_s: float = 300.0,
+    progress: bool = False,
 ) -> ReplayResult:
     """Freeze, boot the agent, and read its store back.
 
@@ -233,6 +249,10 @@ def run_replay(
     before the turn runs (empty = the store's own default: every family).
     """
     with frozen_server(loader):
+        # The runtime clock must match the historical snapshot. Besides keeping
+        # persisted timestamps honest, this prevents the prompt from describing
+        # an Oct 6 chart as current on the machine's present date.
+        replay_clock = lambda: loader.as_of
         service, work, recorder = build_service(
             symbol=symbol,
             model=model,
@@ -244,6 +264,9 @@ def run_replay(
             mode=mode,
             workdir=workdir,
             timeout_s=timeout_s,
+            progress=progress,
+            feed=build_feed(loader),
+            clock=replay_clock,
         )
         try:
             service.enable()
@@ -542,6 +565,12 @@ def diagnose(replay: Dict[str, Any]) -> Dict[str, Any]:
     proposals = list(replay.get("proposals") or [])
     output = replay.get("output") or {}
     emitted = list(output.get("proposals") or [])
+    tool_log = list(replay.get("tool_log") or [])
+    emitted_by_tool = sum(
+        1 for entry in tool_log
+        if str(entry.get("name") or "") == "propose_trade"
+        and entry.get("ok", True)
+    )
     apply_errors = [str(e) for e in (output.get("apply_errors") or [])]
     return {
         "model_calls": len(calls),
@@ -550,10 +579,10 @@ def diagnose(replay: Dict[str, Any]) -> Dict[str, Any]:
         "closing_call_finished": bool(closing) and closing[-1].get("finish_reason") == "stop",
         "max_prompt_tokens": max(prompts) if prompts else 0,
         "completion_tokens": sum(completion),
-        "tool_calls": len(replay.get("tool_log") or []),
+        "tool_calls": len(tool_log),
         "directional": bias not in ("", "none"),
         "proposed": bool(proposals),
-        "proposals_emitted": len(emitted),
+        "proposals_emitted": max(len(emitted), emitted_by_tool),
         "proposals_applied": len(proposals),
         "apply_errors": apply_errors,
         "bias": bias,

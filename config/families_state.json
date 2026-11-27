@@ -1,15 +1,15 @@
 {
-  "sr": true,
-  "crt": true,
-  "ts": true,
-  "bos": true,
-  "fvg": true,
-  "ob": true,
-  "liquidity": true,
-  "qm": true,
-  "idm": true,
-  "trendline": true,
-  "ocl": true,
-  "apex": true,
-  "ifvg": true
+  "sr": false,
+  "crt": false,
+  "ts": false,
+  "bos": false,
+  "fvg": false,
+  "ob": false,
+  "liquidity": false,
+  "qm": false,
+  "idm": false,
+  "trendline": false,
+  "ocl": false,
+  "apex": false,
+  "ifvg": false
 }

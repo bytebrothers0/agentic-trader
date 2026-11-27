@@ -1,0 +1,813 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate" />
+  <title>Agentic Drawing Dashboard — MSNR</title>
+
+  <!-- TradingView Lightweight Charts v4.1 -->
+  <script src="https://unpkg.com/lightweight-charts@4.1.1/dist/lightweight-charts.standalone.production.js"></script>
+  <!-- Lucide Icons -->
+  <script src="https://unpkg.com/lucide@latest"></script>
+  <link rel="stylesheet" href="/static/style.css?v=24" />
+  <style>
+    /* Agentic dashboard-specific chat panel styling */
+    .agent-chat-wrap {
+      display: flex;
+      flex-direction: column;
+      height: 100%;
+    }
+    .agent-chat-header {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 10px 14px;
+      border-bottom: 1px solid #223;
+      flex: 0 0 auto;
+    }
+    .agent-chat-header h3 { margin: 0; font-size: 13px; color: #cfd8dc; }
+    .agent-chat-header-actions { display:flex; align-items:center; gap:8px; margin-left:auto; }
+    .agent-chat-status {
+      font-size: 11px;
+      color: #889;
+    }
+    .agent-chat-messages {
+      flex: 1 1 auto;
+      overflow-y: auto;
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      background: #161a21;
+    }
+    .agent-chat-msg {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      max-width: 100%;
+    }
+    .agent-chat-msg.user { align-self: flex-end; }
+    .agent-chat-msg.agent { align-self: flex-start; }
+    .agent-chat-meta {
+      font-size: 10px;
+      color: #667;
+      margin-bottom: 2px;
+    }
+    .agent-chat-msg.user .agent-chat-meta { text-align: right; }
+    .agent-chat-bubble {
+      padding: 8px 12px;
+      border-radius: 10px;
+      font-size: 13px;
+      line-height: 1.45;
+      max-width: 100%;
+      white-space: pre-wrap;
+    }
+    .agent-chat-msg.user .agent-chat-bubble {
+      background: #1f232d;
+      color: #f0f3f6;
+      border: 1px solid #2b313d;
+      border-bottom-right-radius: 2px;
+    }
+    .agent-chat-msg.agent .agent-chat-bubble {
+      background: #161a21;
+      color: #cfd8dc;
+      border: 1px solid #223;
+      border-bottom-left-radius: 2px;
+    }
+    .agent-chat-tool {
+      margin-top: 6px;
+      font-size: 11px;
+      color: #889;
+      border-top: 1px solid #223;
+      padding-top: 6px;
+    }
+    .agent-chat-tool-head { font-weight: 700; margin-bottom: 2px; color: #cfd8dc; }
+    .agent-chat-tool-body { color: #889; }
+    .agent-chat-empty {
+      grid-area: 1 / 1 / 2 / 2;
+      color: #889;
+      font-size: 12px;
+      align-self: center;
+      justify-self: center;
+    }
+    .agent-chat-footer {
+      display: flex;
+      gap: 8px;
+      padding: 10px 14px;
+      border-top: 1px solid #223;
+      background: #1a1d21;
+      flex: 0 0 auto;
+    }
+    .agent-chat-input {
+      flex: 1 1 auto;
+      padding: 8px 12px;
+      border: 1px solid #2b313d;
+      border-radius: 6px;
+      background: #161a21;
+      color: #f0f3f6;
+      font: inherit;
+      font-size: 13px;
+      outline: none;
+    }
+    .agent-chat-input::placeholder { color: #626f84; }
+    .agent-chat-send {
+      flex: 0 0 auto;
+      padding: 8px 16px;
+      border: none;
+      border-radius: 6px;
+      background: #00e5ff;
+      color: #000;
+      font: inherit;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      outline: none;
+    }
+    .agent-chat-send:disabled { opacity: 0.5; cursor: not-allowed; }
+    .agent-chat-evidence { margin-top: 6px; font-size: 11px; display: flex; flex-direction: column; gap: 4px; }
+    .agent-chat-evt { padding: 2px 6px; border-radius: 4px; background: #1f232d; border: 1px solid #2b313d; color: #889; white-space: pre-wrap; word-break: break-word; }
+    .agent-chat-evt.is-ok { background: #0d2a1e; border-color: #1a4a2e; color: #6ee2a3; }
+    .agent-chat-evt.is-err { background: #2a0d14; border-color: #4a1a1e; color: #f27c8c; }
+    .agent-chat-evt.is-tool { background: #1e2a3d; border-color: #2d4a6e; color: #93c5fd; }
+    .agent-chat-evt.is-round { background: #1f232d; border-color: #2b313d; color: #cfd8dc; }
+    .agent-chat-evt.is-info { background: #1e2a3d; border-color: #2d4a6e; color: #93c5fd; font-style: italic; }
+    .agent-chat-render-cap { font-size: 10px; color: #889; margin-top: 4px; text-align: center; }
+    .agent-drawing-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 6px 8px;
+      border-bottom: 1px solid #223;
+      font-size: 12px;
+    }
+    .agent-drawing-info { display: flex; flex-direction: column; gap: 2px; flex: 1; }
+    .agent-drawing-type { font-weight: 700; color: #cfd8dc; }
+    .agent-drawing-meta { color: #889; font-size: 11px; }
+    .agent-drawing-remove {
+      background: transparent;
+      border: none;
+      color: #667;
+      cursor: pointer;
+      font-size: 16px;
+      line-height: 1;
+      padding: 2px;
+    }
+    .agent-drawing-remove:hover { color: #f23645; }
+
+    /* Active state highlight for nav action buttons */
+    .action-btn.active {
+      background-color: var(--accent-emerald, #00e676);
+      border-color: var(--accent-emerald, #00e676);
+      color: #000;
+      box-shadow: 0 0 10px rgba(0, 230, 118, 0.4);
+    }
+  </style>
+</head>
+<body class="dark-theme">
+
+  <!-- Top Navigation Bar -->
+  <header class="top-nav">
+    <div class="brand-section" title="Agentic Drawing Dashboard" style="cursor:default;">
+      <div class="logo-badge"><i data-lucide="bot"></i></div>
+      <div class="brand-text">
+        <span class="brand-title">AGENTIC DRAWING DASHBOARD</span>
+        <span class="brand-subtitle">Agent chat &bull; chart annotations &bull; XAUUSDm</span>
+      </div>
+    </div>
+
+    <div class="symbol-control-group">
+      <div class="symbol-picker-wrapper">
+        <i data-lucide="search" class="search-icon"></i>
+        <select id="symbolSelect" class="styled-select">
+          <option value="XAUUSDm" selected>XAUUSDm (Gold)</option>
+        </select>
+      </div>
+      <div class="price-pill" id="livePricePill">
+        <span class="price-label">LAST:</span>
+        <span class="price-val" id="livePriceDisplay">--.--</span>
+      </div>
+    </div>
+
+    <div class="timeframe-bar">
+      <button class="tf-btn" data-tf="MN1" title="Monthly">MN</button>
+      <button class="tf-btn" data-tf="W1" title="Weekly">W1</button>
+      <button class="tf-btn active" data-tf="D1" title="Daily">D1</button>
+      <button class="tf-btn" data-tf="H4" title="4 Hours">4H</button>
+      <button class="tf-btn" data-tf="H1" title="1 Hour">1H</button>
+      <div class="tf-dropdown">
+        <button class="tf-more-btn" id="tfMoreBtn" title="More timeframes">More ▾</button>
+        <div class="tf-dropdown-menu" id="tfDropdownMenu">
+          <button class="tf-btn" data-tf="H2">2H</button>
+          <button class="tf-btn" data-tf="M45">45m</button>
+          <button class="tf-btn" data-tf="M30">30m</button>
+          <button class="tf-btn" data-tf="M15">15m</button>
+          <button class="tf-btn" data-tf="M5">5m</button>
+          <button class="tf-btn" data-tf="M1">1m</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="chart-type-group" role="group" aria-label="Chart style">
+      <button class="type-btn active" id="btnCandles" title="Candlestick chart" aria-pressed="true">
+        <i data-lucide="candlestick-chart"></i> Candles
+      </button>
+      <button class="type-btn" id="btnLine" title="Line chart with turning-point markers" aria-pressed="false">
+        <i data-lucide="line-chart"></i> Line
+      </button>
+    </div>
+
+    <div class="account-header-metrics">
+      <div class="acc-pill"><span class="acc-lbl">MODE:</span><span class="acc-val" id="agentMode">—</span></div>
+      <div class="acc-pill"><span class="acc-lbl">STATUS:</span><span class="acc-val" id="agentStatus">—</span></div>
+    </div>
+
+    <div class="nav-actions">
+      <button class="action-btn" id="btnRefreshChart" title="Refresh chart data"><i data-lucide="refresh-cw"></i></button>
+      <button class="action-btn" id="btnLockDrawings" title="Lock drawings (show across all timeframes)"><i data-lucide="lock"></i></button>
+      <button class="action-btn" id="btnClearDrawings" title="Clear all agent drawings"><i data-lucide="trash-2"></i></button>
+      <div class="status-indicator live" id="connectionStatus"><span class="pulse-dot"></span><span class="status-text">LIVE</span></div>
+    </div>
+  </header>
+
+  <!-- Main Layout: Left Agent Chat Panel | Right Live Chart -->
+  <main class="main-layout" style="height:calc(100vh - 72px);">
+
+    <!-- LEFT: Agent Chat Panel -->
+    <aside class="sidebar agent-chat-wrap" style="width:420px;min-width:340px;display:flex;flex-direction:column;overflow:hidden;">
+      <div class="agent-chat-header">
+        <h3 style="margin:0;display:flex;align-items:center;gap:8px;"><i data-lucide="bot"></i> Agent Chat</h3>
+        <div class="agent-chat-header-actions">
+          <button class="action-pill agent-chat-clear" id="btnAgentChatClear" type="button" title="Clear chat history and agent context">Clear</button>
+          <span class="agent-chat-status" id="agentChatStatus">idle</span>
+        </div>
+      </div>
+
+      <!-- Drawing tools toggle (settings knob) -->
+      <div class="control-group" style="flex:0 0 auto;padding:10px 14px;border-bottom:1px solid #223;">
+        <label class="section-label">AGENT DRAWING TOOLS</label>
+        <div id="drawingToolsList" style="display:flex;flex-wrap:column;gap:6px;">
+          <!-- populated from /api/settings/drawing-tools -->
+        </div>
+        <div style="font-size:11px;color:#889;margin-top:4px;">
+          Controls which drawing tools the agent may use. Toggles persist and apply next turn.
+        </div>
+      </div>
+
+      <div id="agentChatMessages" class="agent-chat-messages">
+        <div class="agent-chat-empty">Say something to the agent. It can draw labeled lines and boxes on the chart, look up levels, and propose trades.</div>
+      </div>
+
+      <div class="agent-chat-footer">
+        <input type="text" id="agentChatInput" class="agent-chat-input" placeholder="Ask the agent to draw on the chart…" />
+        <button id="agentChatSend" class="agent-chat-send">Send</button>
+      </div>
+    </aside>
+
+    <!-- RIGHT: Live Chart -->
+    <section class="chart-wrap" style="flex:1 1 auto;position:relative;display:flex;flex-direction:column;">
+      <div id="agentChartViewport" style="flex:1 1 auto;position:relative;width:100%;height:100%;overflow:hidden;background:#fff;">
+        <div id="agentChartSurface" style="position:absolute;left:0;top:0;width:1536px;height:864px;transform-origin:top left;">
+          <div id="agentChartContainer" style="width:1536px;height:864px;position:relative;"></div>
+          <div id="labelLayer" style="position:absolute;top:0;left:0;width:1536px;height:864px;pointer-events:none;z-index:10;"></div>
+        </div>
+      </div>
+      <div style="flex:0 0 auto;padding:8px 12px;background:#1a1d21;border-top:1px solid #223;display:flex;justify-content:space-between;align-items:center;font-size:12px;color:#889;">
+        <div id="chartContext">XAUUSDm &bull; D1</div>
+        <div id="drawingModeBadge">Drawings: <span id="drawingModeVal">0</span> <span style="opacity:0.7;">(agent-only)</span></div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Render preview modal -->
+  <div id="agentRenderModal" class="agent-render-modal" style="display:none;">
+    <div class="agent-render-modal-scrim"></div>
+    <div class="agent-render-modal-dialog">
+      <button id="agentRenderModalClose" class="agent-render-modal-close">✕</button>
+      <img id="agentRenderModalImage" src="" alt="Agent chart render" style="max-width:calc(96vw - 32px);max-height:calc(94vh - 56px);object-fit:contain;display:block;"/>
+    </div>
+  </div>
+
+  <script src="/static/app.js?v=69"></script>
+  <script>
+    // Agentic dashboard initialisation
+    (function(){
+      const state = { symbol:'XAUUSDm', timeframe:'D1', chartType:'candles', drawings:[], locked:false };
+
+      async function fetchJSON(path){
+        const r = await fetch(path);
+        if(!r.ok) throw new Error('HTTP '+r.status);
+        return r.json();
+      }
+
+      async function loadDrawingTools(){
+        try{
+          const data = await fetchJSON('/api/settings/drawing-tools');
+          const list = document.getElementById('drawingToolsList');
+          list.innerHTML='';
+          (data.tools||[]).forEach(t=>{
+            const lab=document.createElement('label');
+            lab.className='custom-checkbox';
+            lab.innerHTML = '<input type="checkbox" id="dt-'+t.id+'" '+(t.enabled?'checked':'')+'><span class="checkmark"></span><span>'+t.name+'</span>';
+            const input = lab.querySelector('input');
+            input.addEventListener('change',()=>{
+              fetch('/api/settings/drawing-tools/'+t.id+'?enabled='+(input.checked?'true':'false'),{method:'POST'});
+            });
+            list.appendChild(lab);
+          });
+        }catch(e){
+          console.warn('drawing tools load failed',e);
+        }
+      }
+
+      async function loadDrawings(){
+        try{
+          const data = await fetchJSON('/api/agent/drawings');
+          state.drawings = data.drawings||[];
+          state.locked = state.drawings.length > 0 && state.drawings.every(d=>d.locked===true);
+          updateLockButton();
+          renderDrawingsList();
+          renderDrawingsOnChart();
+        }catch(e){ console.warn('drawings load failed',e); }
+      }
+
+      function updateLockButton(){
+        const btn = document.getElementById('btnLockDrawings');
+        btn.classList.toggle('active', state.locked);
+        btn.title = state.locked ? 'Unlock all drawings (show only on their timeframe unless individually locked)' : 'Lock all drawings across timeframes';
+        btn.setAttribute('aria-label', btn.title);
+      }
+
+      function renderDrawingsList(){
+        const container = document.getElementById('drawingsList');
+        const badge = document.getElementById('drawingsCountBadge');
+        // drawings list removed from DOM; keep state in sync only
+      }
+
+      async function loadPanel(){
+        try{
+          const panel = await fetchJSON('/api/agent/panel');
+          document.getElementById('agentMode').textContent = panel.mode||'—';
+          document.getElementById('agentStatus').textContent = (panel.enabled?'armed':'stopped')+(panel.running?' running':'');
+        }catch(e){ console.warn('panel load failed',e); }
+      }
+
+      function renderDrawingsOnChart(){
+        const counter = document.getElementById('drawingModeVal');
+        if(counter) counter.textContent = String(state.drawings.length);
+        if(window.__agentRenderDrawings){
+          window.__agentRenderDrawings(state.drawings, state.locked, state.timeframe);
+        }
+      }
+
+      document.getElementById('btnLockDrawings').onclick=async()=>{
+        const next = !state.locked;
+        try{
+          const response = await fetch('/api/agent/drawings/lock?locked='+next,{method:'POST'});
+          if(!response.ok) throw new Error('drawing lock update failed');
+          await loadDrawings();
+        }catch(e){ console.warn('drawing lock failed',e); }
+      };
+      document.getElementById('btnClearDrawings').onclick=()=>{
+        if(!confirm('Delete all agent drawings?')) return;
+        fetch('/api/agent/drawings',{method:'DELETE'}).then(()=>{
+          state.drawings = [];
+          renderDrawingsList();
+          renderDrawingsOnChart();
+          loadDrawings();
+        }).catch(e=>console.warn('clear drawings failed',e));
+      };
+      document.getElementById('btnRefreshChart').onclick=()=>{
+        if(typeof window.refreshChartData === 'function'){
+          window.refreshChartData();
+        } else {
+          console.warn('refreshChartData not available yet');
+        }
+      };
+
+      // ---------- Render preview modal ----------
+      const renderModal = document.getElementById('agentRenderModal');
+      const renderModalImg = document.getElementById('agentRenderModalImage');
+      const renderModalClose = document.getElementById('agentRenderModalClose');
+
+      function openRenderModal(src){
+        if(!renderModal || !renderModalImg) return;
+        renderModalImg.src = src;
+        renderModal.style.display = 'flex';
+      }
+      function closeRenderModal(){
+        if(!renderModal) return;
+        renderModal.style.display = 'none';
+        if(renderModalImg) renderModalImg.src = '';
+      }
+      renderModalClose.addEventListener('click', closeRenderModal);
+      renderModal.addEventListener('click', (e)=>{
+        if(e.target === renderModal || e.target.closest('.agent-render-modal-scrim')) closeRenderModal();
+      });
+
+      function wireRenderClick(img){
+        img.addEventListener('click', ()=>{
+          const src = img.src;
+          if(src) openRenderModal(src);
+        });
+      }
+
+      // ---------- Agent chat ----------
+      const chatStatus = document.getElementById('agentChatStatus');
+      const chatMessages = document.getElementById('agentChatMessages');
+      const chatInput = document.getElementById('agentChatInput');
+      const chatSend = document.getElementById('agentChatSend');
+      let chatBusy = false;
+      let chatHistoryReady = false;
+
+      function chatSetStatus(text){
+        if(chatStatus) chatStatus.textContent = text;
+      }
+      const chatClear = document.getElementById('btnAgentChatClear');
+
+      function renderChatHistory(messages){
+        chatMessages.textContent = '';
+        const ordered = Array.isArray(messages) ? [...messages].reverse() : [];
+        if(!ordered.length){
+          const empty = document.createElement('div');
+          empty.className = 'agent-chat-empty';
+          empty.textContent = 'Say something to the agent. It can draw labeled lines and boxes on the chart, look up levels, and propose trades.';
+          chatMessages.appendChild(empty);
+          return;
+        }
+        for(const turn of ordered){
+          const stamp = turn.started_at ? new Date(turn.started_at).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'}) : '';
+          if(turn.message){
+            const userMsg = document.createElement('div');
+            userMsg.className = 'agent-chat-msg user';
+            const userMeta = document.createElement('div');
+            userMeta.className = 'agent-chat-meta';
+            userMeta.textContent = stamp;
+            const userBubble = document.createElement('div');
+            userBubble.className = 'agent-chat-bubble';
+            userBubble.textContent = turn.message;
+            userMsg.append(userMeta,userBubble);
+            chatMessages.appendChild(userMsg);
+          }
+          const agentMsg = document.createElement('div');
+          agentMsg.className = 'agent-chat-msg agent';
+          const agentMeta = document.createElement('div');
+          agentMeta.className = 'agent-chat-meta';
+          agentMeta.textContent = stamp;
+          const reply = document.createElement('div');
+          reply.className = 'agent-chat-bubble';
+          reply.textContent = turn.chat_response || turn.summary || '(no response)';
+          agentMsg.append(agentMeta,reply);
+          if(turn.calls){
+            const evidence = document.createElement('div');
+            evidence.className = 'agent-chat-evidence';
+            const row = document.createElement('div');
+            row.className = 'agent-chat-evt is-info';
+            row.textContent = `Evidence · ${turn.calls} tool call${turn.calls === 1 ? '' : 's'} · ${turn.renders || 0} render${turn.renders === 1 ? '' : 's'} · ${turn.first_call || ''}`;
+            evidence.appendChild(row);
+            agentMsg.appendChild(evidence);
+          }
+          if(turn.render_id){
+            const rd = document.createElement('div');
+            rd.className = 'agent-chat-render';
+            const img = document.createElement('img');
+            img.src = '/api/agent/render?render_id=' + encodeURIComponent(turn.render_id);
+            img.alt = 'Agent chart render';
+            img.loading = 'lazy';
+            img.title = 'Click to expand';
+            img.style.width = '100%';
+            img.style.borderRadius = '6px';
+            img.style.marginTop = '6px';
+            wireRenderClick(img);
+            rd.appendChild(img);
+            const caption = document.createElement('div');
+            caption.className = 'agent-chat-render-cap';
+            caption.textContent = 'Agent chart render · click to expand';
+            rd.appendChild(caption);
+            agentMsg.appendChild(rd);
+          }
+          chatMessages.appendChild(agentMsg);
+        }
+        chatMessages.scrollTop = chatMessages.scrollHeight;
+      }
+
+      async function loadChatHistory(){
+        try{
+          const response = await fetch('/api/agent/chat/history?limit=100');
+          if(!response.ok) throw new Error('HTTP '+response.status);
+          const data = await response.json();
+          if(chatBusy) return false;
+          renderChatHistory(data.messages || []);
+          chatHistoryReady = true;
+          return true;
+        }catch(error){
+          console.warn('chat history load failed',error);
+          return false;
+        }
+      }
+
+      async function clearChatHistory(){
+        if(chatSend.disabled) return;
+        chatClear.disabled = true;
+        try{
+          const response = await fetch('/api/agent/chat/clear',{method:'POST'});
+          if(!response.ok) throw new Error('HTTP '+response.status);
+          renderChatHistory([]);
+          chatSetStatus('cleared');
+          setTimeout(()=>chatSetStatus('idle'),1200);
+        }catch(error){
+          chatSetStatus('clear failed');
+          console.warn('chat clear failed',error);
+        }finally{
+          chatClear.disabled = false;
+        }
+      }
+
+      chatClear.addEventListener('click',clearChatHistory);
+      chatSend.disabled = true;
+      chatSetStatus('connecting…');
+
+      async function sendChat(){
+        const text = (chatInput.value || '').trim();
+        if(!text || chatSend.disabled || chatBusy) return;
+        chatBusy = true;
+        chatSend.disabled = true;
+        chatClear.disabled = true;
+        chatInput.disabled = true;
+        chatSetStatus('sending…');
+
+        // User message bubble.
+        const userMsg = document.createElement('div');
+        userMsg.className = 'agent-chat-msg user';
+        const meta = document.createElement('div');
+        meta.className = 'agent-chat-meta';
+        meta.textContent = new Date().toLocaleTimeString([], { hour:'2-digit', minute:'2-digit' });
+        userMsg.appendChild(meta);
+        const bubble = document.createElement('div');
+        bubble.className = 'agent-chat-bubble';
+        bubble.textContent = text;
+        userMsg.appendChild(bubble);
+        const empty = chatMessages.querySelector('.agent-chat-empty');
+        if(empty) empty.remove();
+        chatMessages.appendChild(userMsg);
+        chatMessages.scrollTop = chatMessages.scrollHeight;
+
+        chatInput.value = '';
+
+        // Agent message bubble with evidence panel.
+        const agentMsg = document.createElement('div');
+        agentMsg.className = 'agent-chat-msg agent';
+        const meta2 = document.createElement('div');
+        meta2.className = 'agent-chat-meta';
+        meta2.textContent = new Date().toLocaleTimeString([], { hour:'2-digit', minute:'2-digit' });
+        agentMsg.appendChild(meta2);
+        const evidence = document.createElement('div');
+        evidence.className = 'agent-chat-evidence';
+        agentMsg.appendChild(evidence);
+        const thinking = document.createElement('div');
+        thinking.className = 'agent-chat-bubble agent-chat-thinking';
+        thinking.textContent = 'thinking…';
+        agentMsg.appendChild(thinking);
+        chatMessages.appendChild(agentMsg);
+        chatMessages.scrollTop = chatMessages.scrollHeight;
+
+        const rows = new Map(); // call_id -> row element (grouped tool call parts)
+
+        function addEventRow(kind, label, lines) {
+          const row = document.createElement('div');
+          row.className = `agent-chat-evt is-${kind}`;
+          row.textContent = String(lines).replace(/\s+/g, ' ').slice(0, 220);
+          evidence.appendChild(row);
+          return row;
+        }
+
+        function addChartActionScreenshot(action, result) {
+          const base64 = result && result.screenshot_base64;
+          if (!base64 || typeof base64 !== 'string') return;
+          const rd = document.createElement('div');
+          rd.className = 'agent-chat-render';
+          const img = document.createElement('img');
+          img.src = base64.startsWith('data:image/') ? base64 : 'data:image/png;base64,' + base64;
+          img.alt = 'Live chart after agent ' + (action.operation || 'action');
+          img.title = 'Click to expand';
+          img.style.width = '100%';
+          img.style.borderRadius = '6px';
+          img.style.marginTop = '6px';
+          wireRenderClick(img);
+          rd.appendChild(img);
+          const cap = document.createElement('div');
+          cap.className = 'agent-chat-render-cap';
+          cap.textContent = 'Live chart after ' + String(action.operation || 'agent action').replace(/_/g, ' ');
+          rd.appendChild(cap);
+          evidence.appendChild(rd);
+          chatMessages.scrollTop = chatMessages.scrollHeight;
+        }
+
+        try {
+          const initialChartView = typeof window.__agentChartViewId === 'function' ? window.__agentChartViewId() : '';
+          const chatUrl = '/api/agent/chat?message=' + encodeURIComponent(text) + '&chart_view_id=' + encodeURIComponent(initialChartView);
+          const res = await fetch(chatUrl, { method: 'POST' });
+          if(!res.ok) throw new Error('HTTP ' + res.status);
+          const ct = res.headers.get('content-type') || '';
+          let finalData = null;
+          if(ct.includes('text/event-stream') && res.body){
+            const reader = res.body.getReader();
+            const decoder = new TextDecoder();
+            let buffer = '';
+            while(true){
+              const { value, done } = await reader.read();
+              if(done) break;
+              buffer += decoder.decode(value, { stream: true });
+              let end;
+              while((end = buffer.indexOf('\n\n')) >= 0){
+                const block = buffer.slice(0, end);
+                buffer = buffer.slice(end + 2);
+                let evName = ''; const dataLines = [];
+                for(const line of block.split('\n')){
+                  if(line.startsWith('event:')) evName = line.slice(6).trim();
+                  else if(line.startsWith('data:')) dataLines.push(line.slice(5).trim());
+                }
+                if(!evName || !dataLines.length) continue;
+                let data = {};
+                try { data = JSON.parse(dataLines.join('\n')); } catch(_) { data = {}; }
+                if(evName === 'start'){
+                  thinking.textContent = 'thinking… (reading chart)';
+                } else if(evName === 'heartbeat'){
+                  thinking.textContent = 'thinking… (connection alive)';
+                } else if(evName === 'chart_action'){
+                  const action = data;
+                  let reply;
+                  try {
+                    if (typeof window.__agentExecuteChartAction !== 'function') throw new Error('interactive chart is unavailable');
+                    reply = await window.__agentExecuteChartAction(action);
+                  } catch (err) {
+                    reply = { ok:false, error:String(err && err.message || err), result:{}, view_id:initialChartView };
+                  }
+                  if (reply.ok === true) addChartActionScreenshot(action, reply.result || {});
+                  const responseBody = {
+                    turn_id: action.turn_id, source_view_id: action.view_id,
+                    view_id: reply.view_id || initialChartView, ok: reply.ok === true,
+                    result: reply.result || {}, error: reply.error || ''
+                  };
+                  await fetch('/api/agent/chart/action/' + encodeURIComponent(action.action_id), {
+                    method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(responseBody)
+                  });
+                } else if(evName === 'drawing_created' || evName === 'drawing_removed' || evName === 'drawings_cleared' || evName === 'drawing_lock_changed'){
+                  try {
+                    if(evName === 'drawing_created' && data.drawing){
+                      if(data.drawing.timeframe) state.timeframe = data.drawing.timeframe;
+                      if(window.__agentDrawingCreated) window.__agentDrawingCreated(data);
+                    }
+                    const response = await fetch('/api/agent/drawings');
+                    const payload = await response.json(); state.drawings = payload.drawings || [];
+                    state.locked = state.drawings.length > 0 && state.drawings.every(d=>d.locked===true);
+                    updateLockButton();
+                    const counter = document.getElementById('drawingModeVal');
+                    if(counter) counter.textContent = String(state.drawings.length);
+                    if (window.__agentRenderDrawings) window.__agentRenderDrawings(state.drawings, state.locked, state.timeframe);
+                  } catch (_) {}
+                } else if(evName === 'model_call_started'){
+                  addEventRow('round', `model round ${data.round || '?'} — thinking`);
+                } else if(evName === 'model_response'){
+                  addEventRow('round', `model round ${data.round || '?'} done · finish=${data.finish_reason || '?'} · ${data.tool_calls || 0} tool call(s)`);
+                } else if(evName === 'tool_call'){
+                  const callId = data.call_id || '';
+                  const args = JSON.stringify(data.arguments || {});
+                  const label = `Δ ${data.name || 'tool'}(${args})`;
+                  if(callId && rows.has(callId)){
+                    const existing = rows.get(callId);
+                    existing.textContent = label;
+                    existing.className = `agent-chat-evt is-tool`;
+                  } else {
+                    const row = addEventRow('tool', label, label);
+                    if(callId) rows.set(callId, row);
+                  }
+                } else if(evName === 'tool_result'){
+                  const callId = data.call_id || '';
+                  const ok = data.ok !== false;
+                  const preview = (data.preview || '').slice(0, 160);
+                  const label = `${ok ? '✓' : '✗'} ${data.name || 'tool'} — ${preview}`;
+                  if(callId && rows.has(callId)){
+                    const existing = rows.get(callId);
+                    existing.textContent = label;
+                    existing.className = `agent-chat-evt is-${ok ? 'ok' : 'err'}`;
+                  } else {
+                    addEventRow(ok ? 'ok' : 'err', label, label);
+                  }
+                } else if(evName === 'chat_render'){
+                  const renderId = data.render_id || '';
+                  if(!renderId || evidence.querySelector(`[data-render-id="${renderId}"]`)) {
+                    addEventRow('info', `chart rendered (${data.bars || '?'} tags)`);
+                  } else {
+                    const rd = document.createElement('div');
+                    rd.className = 'agent-chat-render';
+                    rd.dataset.renderId = renderId;
+                    const img = document.createElement('img');
+                    img.src = '/api/agent/render?render_id=' + encodeURIComponent(renderId);
+                    img.alt = 'Agent chart render';
+                    img.loading = 'lazy';
+                    img.title = 'Click to expand';
+                    img.style.width = '100%';
+                    img.style.borderRadius = '6px';
+                    img.style.marginTop = '6px';
+                    wireRenderClick(img);
+                    rd.appendChild(img);
+                    const cap = document.createElement('div');
+                    cap.className = 'agent-chat-render-cap';
+                    cap.textContent = 'Agent chart render' + (data.timeframe ? ` · ${data.timeframe}` : '') + ' · click to expand';
+                    rd.appendChild(cap);
+                    evidence.appendChild(rd);
+                  }
+                } else if(evName === 'done'){
+                  finalData = data;
+                }
+              }
+            }
+          } else {
+            finalData = await res.json();
+          }
+          thinking.remove();
+          const reply = document.createElement('div');
+          reply.className = 'agent-chat-bubble';
+          reply.textContent = (finalData && finalData.response) || (finalData && finalData.reason ? 'Agent request failed: ' + finalData.reason : '(no response)');
+          agentMsg.appendChild(reply);
+          if(finalData && finalData.render_id){
+            const rd = document.createElement('div');
+            rd.className = 'agent-chat-render';
+            const img = document.createElement('img');
+            img.src = '/api/agent/render?render_id=' + encodeURIComponent(finalData.render_id);
+            img.alt = 'Agent chart render';
+            img.loading = 'lazy';
+            img.title = 'Click to expand';
+            img.style.width = '100%';
+            img.style.borderRadius = '6px';
+            img.style.marginTop = '6px';
+            wireRenderClick(img);
+            rd.appendChild(img);
+            const cap = document.createElement('div');
+            cap.className = 'agent-chat-render-cap';
+            cap.textContent = 'Agent chart render · click to expand';
+            rd.appendChild(cap);
+            agentMsg.appendChild(rd);
+          }
+          chatSetStatus(finalData && finalData.ok === false ? 'request failed' : 'idle');
+          await loadDrawings();
+        } catch(e){
+          thinking.textContent = 'Connection interrupted. The model request has bounded automatic retries; checking saved history…';
+          await new Promise(resolve=>setTimeout(resolve,500));
+          await loadChatHistory();
+          chatSetStatus('connection interrupted');
+          console.warn('chat stream failed',e);
+        } finally {
+          chatBusy = false;
+          chatSend.disabled = false;
+          chatClear.disabled = false;
+          chatInput.disabled = false;
+          chatInput.focus();
+          chatMessages.scrollTop = chatMessages.scrollHeight;
+          if(!chatHistoryReady) loadChatHistory();
+        }
+      }
+
+      chatSend.addEventListener('click', sendChat);
+      chatInput.addEventListener('keydown', (e)=>{
+        if(e.key === 'Enter'){ e.preventDefault(); sendChat(); }
+      });
+
+      // expose for app.js
+      window.__agentDashboardState = state;
+      window.__loadDashboard = { loadDrawingTools, loadDrawings, loadPanel };
+
+      // Render agent drawings onto the Lightweight Charts chart (from app.js).
+      function renderDrawingsOnChart(){
+        const counter = document.getElementById('drawingModeVal');
+        if(counter) counter.textContent = String(state.drawings.length);
+        if(window.__agentRenderDrawings){
+          window.__agentRenderDrawings(state.drawings, state.locked, state.timeframe);
+        }
+      }
+
+      // Restore durable conversation before allowing the first prompt.
+      loadDrawingTools();
+      loadDrawings();
+      loadPanel();
+      loadChatHistory().then(loaded=>{
+        if(chatBusy) return;
+        chatSend.disabled = false;
+        chatSetStatus(loaded ? 'idle' : 'history unavailable');
+        chatInput.focus();
+      });
+      // A slow local service initialization must not leave the composer locked.
+      setTimeout(()=>{
+        if(!chatBusy && chatSend.disabled){
+          chatSend.disabled = false;
+          chatSetStatus('history loading');
+          chatInput.focus();
+        }
+      },3000);
+      setInterval(loadDrawings, 3000);
+      setInterval(loadPanel, 5000);
+    })();
+  </script>
+</body>
+</html>

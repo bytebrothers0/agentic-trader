@@ -186,12 +186,13 @@ class LiquidityDetector:
         return None
 
     def _cap(self) -> None:
-        """Keep the newest ``max_per_side`` per type, untaken first."""
+        """Keep the newest ``max_per_side`` per type, taken pools first
+        (backtesting needs raided pools; resting pools are noise for EM03)."""
         for t in (LIQType.EQH, LIQType.EQL):
             group = [lv for lv in self._levels if lv.liq_type == t]
             if len(group) <= self.max_per_side:
                 continue
-            group.sort(key=lambda lv: (lv.taken, -lv.last_index))
+            group.sort(key=lambda lv: (not lv.taken, -lv.last_index))
             drop = {id(lv) for lv in group[self.max_per_side:]}
             self._levels = [lv for lv in self._levels if id(lv) not in drop]
 

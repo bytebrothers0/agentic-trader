@@ -1,0 +1,56 @@
+- generic [ref=f26e1]:
+  - banner [ref=f26e2]:
+    - generic "Agentic Drawing Dashboard" [ref=f26e3]:
+      - generic [ref=f26e8]:
+        - generic [ref=f26e9]: AGENTIC DRAWING DASHBOARD
+        - generic [ref=f26e10]: Agent chat • chart annotations • XAUUSDm
+    - generic [ref=f26e11]:
+      - combobox [ref=f26e13] [cursor=pointer]:
+        - option "XAUUSDm (Gold)" [selected]
+      - generic [ref=f26e14]:
+        - generic [ref=f26e15]: "LAST:"
+        - generic [ref=f26e16]: "--.--"
+    - generic [ref=f26e17]:
+      - button "MN" [ref=f26e18] [cursor=pointer]
+      - button "W1" [ref=f26e19] [cursor=pointer]
+      - button "D1" [ref=f26e20] [cursor=pointer]
+      - button "4H" [ref=f26e21] [cursor=pointer]
+      - button "1H" [ref=f26e22] [cursor=pointer]
+      - button "More ▾" [ref=f26e24] [cursor=pointer]
+    - generic [ref=f26e25]:
+      - generic [ref=f26e26]:
+        - generic [ref=f26e27]: "MODE:"
+        - generic [ref=f26e28]: —
+      - generic [ref=f26e29]:
+        - generic [ref=f26e30]: "STATUS:"
+        - generic [ref=f26e31]: —
+    - generic [ref=f26e32]:
+      - button "Refresh chart data" [ref=f26e33] [cursor=pointer]
+      - button "Lock drawings (show across all timeframes)" [ref=f26e39] [cursor=pointer]
+      - button "Clear all agent drawings" [ref=f26e43] [cursor=pointer]
+      - generic [ref=f26e47]: LIVE
+  - main [ref=f26e50]:
+    - complementary [ref=f26e51]:
+      - generic [ref=f26e52]:
+        - heading "Agent Chat" [level=3] [ref=f26e53]
+        - generic [ref=f26e57]: idle
+      - generic [ref=f26e58]:
+        - generic [ref=f26e59]: AGENT DRAWING TOOLS
+        - generic [ref=f26e60]: Controls which drawing tools the agent may use. Toggles persist and apply next turn.
+      - generic [ref=f26e61]: Say something to the agent. It can draw labeled lines and boxes on the chart, look up levels, and propose trades.
+      - generic [ref=f26e63]:
+        - textbox "Ask the agent to draw on the chart…" [active] [ref=f26e64]
+        - button "Send" [ref=f26e65] [cursor=pointer]
+    - generic [ref=f26e66]:
+      - table [ref=f26e71]:
+        - row [ref=f26e72]:
+          - cell
+          - cell [ref=f26e73]
+          - cell [ref=f26e77]
+        - row [ref=f26e81]:
+          - cell
+          - cell [ref=f26e82]
+          - cell [ref=f26e86]
+      - generic [ref=f26e89]:
+        - generic [ref=f26e90]: XAUUSDm • D1
+        - generic [ref=f26e91]: "Drawings: 0 (agent-only)"

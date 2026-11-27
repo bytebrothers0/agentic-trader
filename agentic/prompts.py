@@ -43,7 +43,7 @@ from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Optional, Sequence,
 
 from agentic._time import as_aware, seconds_remaining
 from agentic.conditions import describe as describe_conditions
-from agentic.models import ProposalStatus, Serde, Subscription
+from agentic.models import Drawing, ProposalStatus, Serde, Subscription
 from agentic.strategy import is_mnsr_strategy
 from agentic.store import ContextStore
 
@@ -63,6 +63,34 @@ _CONDITION_VOCABULARY = (
     "Condition vocabulary you may watch — only these are expressible, so \"watch for a good "
     "long setup\" is not a thing you can arm:\n" + describe_conditions()
 )
+
+
+def _condition_vocabulary(enabled_families: Optional[Sequence[str]]) -> str:
+    """Only describe watch conditions the current settings can express."""
+    if enabled_families is None:
+        return _CONDITION_VOCABULARY
+    enabled = {str(f).lower() for f in enabled_families}
+    if not enabled:
+        return ""
+    lines = describe_conditions().splitlines()
+    always = {"price_crosses", "price_enters_zone", "range_expands",
+              "session_opens", "session_closes", "time_reached"}
+    requirements = {
+        "level_forms": set(enabled), "level_touched": set(enabled),
+        "level_swept": set(enabled), "level_broken": set(enabled),
+        "level_filled": {"fvg", "ifvg", "ob"},
+        "bos_forms": {"bos"}, "choch_forms": {"bos"},
+        "idm_swept": {"idm"},
+    }
+    visible = []
+    for line in lines:
+        name = line.split(":", 1)[0].lstrip("- ")
+        required = requirements.get(name)
+        if name in always or (required and enabled.intersection(required)):
+            visible.append(line)
+    if not visible:
+        return ""
+    return "Condition vocabulary you may watch:\n" + "\n".join(visible)
 
 _INDICATOR_GUIDE = (
     "Project-specific indicator guide (use these local definitions, which take "
@@ -189,6 +217,8 @@ def indicator_guide(
     else:
         active = {str(f) for f in enabled_families}
         entries = tuple(e for e in _FAMILY_GUIDE if active.intersection(e[0]))
+        if not entries:
+            return ""
     body = "".join(text for _, text in entries)
     return (
         "Project-specific indicator guide (use these local definitions, which take "
@@ -221,10 +251,9 @@ _OUTPUT_CONTRACT = (
 
 _SYSTEM_PROMPT_HEAD = (
     "You are a market analyst for one instrument. At the start of an analysis turn, you receive "
-    "a plain live-edge chart of 180 candles with no indicator overlays. This first image gives "
-    "unmarked price action only. Your first response must use set_view to request a "
-    "single-timeframe indicator chart, then render and inspect it before making indicator-based "
-    "claims. Do not end a turn without examining relevant chart evidence. "
+    "a plain live-edge chart of 180 candles. This first image gives unmarked price action. "
+    "Use set_view to request the relevant chart, then render and inspect it before making "
+    "chart-based claims. Do not end a turn without examining relevant chart evidence. "
     "You reason over the image "
     "and express everything as explicit, durable state. "
     "You are PROPOSE-ONLY: you emit plans, never orders.\n"
@@ -238,23 +267,18 @@ _SYSTEM_PROMPT_HEAD = (
     "\n"
     "Perception rules\n"
     "- You own your perception. Ask for what you need: change the view with set_view "
-    "(symbol, timeframe, chart type, families, bars, offset, tags, "
+    "(symbol, timeframe, chart type, bars, offset, tags, "
     "annotations).\n"
-    "- Limit every image to at most three distinct indicator families. If more evidence "
-    "is needed, inspect the current image, then request the next focused family group "
-    "with a later set_view/render sequence; use `families_deferred` in the set_view "
-    "result to choose what to inspect next.\n"
-    "- `status_filter` chooses which life-cycle states you see. The default is "
-    "'all', including broken levels and filled zones. Set it to 'live' when you "
-    "want strictly fresh levels for every family. The explicit 'default' option "
-    "keeps the older family-aware policy: hide dead TS/CRT/QM, show every state "
-    "for other families.\n"
-    "- A pinned level stays visible even if the status filter would hide it (and "
-    "a pin is exempt from the per-family ray budget).\n"
+    "- You can request `chart_type=\"line\"` to inspect closes as a continuous black line. "
+    "The line chart marks confirmed three-candle close pivots only; each marker maps to its "
+    "ordinary newest-first candle index and exact close in `line_chart.turning_points`. "
+    "Use those indexes and prices as visual landmarks, not as a separate index system.\n"
+    "- Keep the chart focused on the requested symbol and timeframe.\n"
+    "- A pinned level stays visible across chart views.\n"
     "- Do not assume the default view is the right view. If you need another timeframe, "
     "ask for it.\n"
     "- `offset` re-renders a *past* window: it skips back that many bars from the newest "
-    "one, so the detectors are computed within that window. The manifest's window.from/to "
+    "one, so the chart is read within that window. The manifest's window.from/to "
     "tells you exactly which bars you are looking at.\n"
     "- In an offset (past) window the lookup's `current_price`/`atr` are that window's own "
     "last bar (`price_basis=\"window_end\"`), NOT the live market — every `distance_points` "
@@ -268,7 +292,10 @@ _SYSTEM_PROMPT_HEAD = (
     "Truth rules\n"
     "- Use the render manifest's top-level bars_context.latest_bar and "
     "bars_context.latest_completed_bar OHLC/timestamp as the source "
-    "for candle evidence; use level_lookup for exact indicator-level prices and identities. "
+    "for candle evidence; use level_lookup for exact level prices and identities. "
+    "Use candle_lookup with the smallest needed inclusive index range for exact OHLC before setting entry/stop from a candle; "
+    "index 0 is newest, larger indexes are older, and ranges are inclusive (for example 9-15 returns only candles 10-16). "
+    "never estimate those values from chart pixels. "
     "Never read an exact price off the image.\n"
     "- For close-based breaks and invalidations, compare the relevant threshold with the "
     "latest completed candle close in the manifest. If that close has already crossed the "
@@ -287,23 +314,50 @@ _SYSTEM_PROMPT_HEAD = (
     "- Always set an expiry (ttl_hours) on a subscription; nothing is eternal.\n"
     "- Prefer one well-reasoned wait over five speculative ones.\n"
     "\n"
+    "Drawing rules\n"
+    "- You may draw on the chart using `draw_line` and `draw_box`; each accepts an optional `text` label that appears on the drawing. "
+    "Drawings are durable annotations, not trade instructions.\n"
+    "- In live dashboard chat, call `chart_control` with `observe` first. Read its coordinate_map: index 0 is the "
+    "newest loaded candle at the right (the current forming candle when present); older candles increase toward the "
+    "left. recent_candles is ordered newest first, so index 9 is the tenth candle back. Index marks advance by five. "
+    "The index map is specific to the current loaded symbol, timeframe, and candle window. "
+    "Use `move_to` with index+price to verify a target. For each line/box, call draw_line/draw_box with two `{index, price}` "
+    "anchors from that map, inspect the returned preview screenshot and resolved_points, then explicitly confirm it. "
+    "Adjust by previewing again or cancel with confirm=false. Each action advances view_id; always use the latest map and "
+    "view_id. For a candle's high/low, use that same candle index with its exact `high` or `low`. When marking one "
+    "candle, start both short lines on that candle's wick; do not substitute the range extreme of several candles. "
+    "Choose the end index for the intended span; do not start at the beginning of a lookback range unless requested. "
+    "Lines are continuous overlays and can cross other candles, so choose the span intentionally. Without chart_control, use exact data "
+    "coordinates from `level_lookup` and `candle_lookup`.\n"
+    "- Chart labels must be concise: use standard abbreviations such as HH, HL, LH, LL, R, S, or 10D H/L. "
+    "Do not put explanations or full sentences on the chart; explain meaning briefly in chat. Omit a label when it adds no value.\n"
+    "- Every drawing carries a `timeframe`. When you draw, the chart switches to "
+    "that timeframe so you and the human see the ink in context.\n"
+    "- Drawings persist across turns. Use `remove_drawing`/`clear_drawings` to "
+    "retire obsolete ink.\n"
+    "- A drawing is evidence of your read, not a trade instruction by itself.\n"
+    "\n"
     "Honesty rules\n"
     "- Report uncertainty; give a confidence, not a certainty.\n"
     "- Do not claim an edge the evidence does not show. \"No setup\" is a valid conclusion.\n"
     "\n"
-    + _CONDITION_VOCABULARY + "\n"
     "\n"
 )
 
 
 def _system_prompt_text(enabled_families: Optional[Sequence[str]] = None) -> str:
     """The watcher system prompt for one enabled-families set (``None`` = all)."""
-    return (
-        _SYSTEM_PROMPT_HEAD
-        + indicator_guide(enabled_families)
-        + "\n\n"
-        + _OUTPUT_CONTRACT
+    guide = indicator_guide(enabled_families)
+    if enabled_families is not None and not enabled_families:
+        return _SYSTEM_PROMPT_HEAD + "\n" + _OUTPUT_CONTRACT
+    family_workflow = (
+        "\nPerception detail\n"
+        "- Limit each image to at most three enabled chart families. If you need more, "
+        "inspect the current image, then request another focused view.\n"
+        "- `status_filter` selects which lifecycle states appear.\n"
     )
+    conditions = _condition_vocabulary(enabled_families)
+    return _SYSTEM_PROMPT_HEAD + family_workflow + guide + conditions + "\n\n" + _OUTPUT_CONTRACT
 
 
 #: The shipped system prompt: every family enabled.
@@ -412,16 +466,22 @@ def build_system_prompt(
         parts.append("Trader knowledge — concepts every competent trader carries "
                      "(the strategy below builds on these; do not redefine them):\n\n" + knowledge)
     addendum = (playbook or "").strip()
-    if is_mnsr_strategy(addendum):
+    full_family_set = (
+        enabled_families is None
+        or _KNOBBABLE_FAMILIES.issubset({str(f) for f in enabled_families})
+    )
+    if is_mnsr_strategy(addendum) and full_family_set:
         parts.append(
             "Required Alchemist MSNR/MNSR workflow:\n"
             "1. After the plain image, establish the storyline from completed higher-timeframe "
-            "closes. Inspect W1, then D1, as separate "
-            "full-size single-timeframe charts with at most three overlay families per image, "
-            "including S/R and liquidity when enabled.\n"
-            "2. Check D1 alignment with W1. Then inspect H4 or H1 in a separate full-size chart "
-            "for confirmation; after context is clear, assess entry on a suitable supported "
-            "timeframe (M15/M5 are common choices, not restrictions). These "
+            "closes. Inspect W1, then D1, as separate full-size single-timeframe charts with "
+            "only the families needed for the active setup. Do not add S/R or liquidity "
+            "automatically. For EM01/EM02, render D1/H4 CRT evidence with CRT alone.\n"
+            "2. Compare D1 with W1 and report any conflict without letting that conflict veto "
+            "a completed entry-model trigger. Then inspect H4 or H1 in a separate full-size chart "
+            "for context; after context is clear, assess entry on a suitable supported "
+            "timeframe. For CRT models EM01/EM02, only identify CRT formations on D1 or H4, "
+            "then use M15 for entry. These "
             "are separate stages, not a single timeframe snapshot.\n"
             "3. Render each selected view and look up exact levels. If relevant live/swept "
             "liquidity exists, pin its exact returned level_key and timeframe.\n"
@@ -438,7 +498,30 @@ def build_system_prompt(
             "- Treat the ten EM01–EM10 cards in the playbook as selectable, complete setup "
             "models; do not substitute generic definitions for their trigger/invalidation rules.\n"
             "- Assess context and location, compare relevant models, inspect the evidence each "
-            "needs, then label candidates triggered, waiting, invalidated or not applicable.\n"
+            "needs, then label candidates triggered, waiting, invalidated or not applicable. "
+            "For EM01/EM02, inspect CRT formations only on D1 and H4 and look up the exact "
+            "higher-timeframe CRT record there. Never treat an M15 CRT formation as an EM01/EM02 "
+            "setup. Use the M15 chart to inspect price interacting with the selected D1/H4 range. "
+            "For EM01, an M15 wick through the higher-timeframe boundary followed by a completed "
+            "close back inside IS the entry trigger; no extra far-boundary close, displacement, "
+            "BOS/CHoCH, or HTF alignment gate is required. For EM02, apply its M15 reclaim/shift "
+            "confirmation after the outer-range sweep and close-back.\n"
+            "- CRT model identity is fixed by the selected D1/H4 level variant: an "
+            "inside_bar level is EM02 and any proposal using it must name EM02; a classic "
+            "level is EM01. Do not swap labels based on similar entry candles. For EM02, "
+            "when D1 and H4 outer boundaries are swept by the same M15 move, prioritize H4 "
+            "as the M15 entry range and use its opposite boundary as the first target; keep "
+            "D1 as context or an extended objective. Use the exact close of the completed M15 "
+            "candle that confirms reclaim/structure shift as the backtest entry; never estimate "
+            "it from pixels or substitute the BOS level for the candle close. Render the primary "
+            "M15 entry chart as a plain 20-candle view; if needed, inspect BOS alone in a "
+            "separate focused view. If proposing a separate retracement limit, "
+            "treat it as pending. If the target was reached before a proposed limit entry "
+            "filled, do not call it a filled setup. A window_end manifest means the last rendered bar is "
+            "settled; do not discard it as forming.\n"
+            "- Render D1/H4 CRT evidence in focused higher-timeframe images. Render the M15 entry "
+            "chart as a focused 20-candle price-action view without the CRT overlay; request other "
+            "families only when the selected model needs them.\n"
             "- A proposal must name its EM## model and give a tool-supported entry, stop, target, "
             "invalidation and reward/risk. A detected indicator alone is never a trigger.\n"
             "- No model is required to trigger. When none does, preserve directional bias when "
@@ -596,6 +679,22 @@ def _order_digest(store: ContextStore, limit: int = ORDERS_IN_BRIEFING) -> List[
     return rows
 
 
+def _drawing_briefing(drawing: Drawing) -> Dict[str, Any]:
+    """One drawing -> briefing row: id, type, timeframe, points, style, text, expires_at."""
+    return {
+        "id": drawing.id,
+        "type": drawing.type,
+        "timeframe": drawing.timeframe,
+        "locked": drawing.locked,
+        "points": drawing.points,
+        "style": drawing.style,
+        "text": drawing.text,
+        "created_at": drawing.created_at.isoformat() if drawing.created_at else None,
+        "expires_at": drawing.expires_at.isoformat() if drawing.expires_at else None,
+        "reason": drawing.reason,
+    }
+
+
 def build_briefing(
     store: ContextStore,
     *,
@@ -616,6 +715,7 @@ def build_briefing(
     - ``view`` — the current perception settings.
     - ``thesis`` — the durable read (its ``updated_at`` is context, not new data).
     - ``subscriptions`` — every open subscription with state and countdown.
+    - ``drawings`` — every active agent drawing (lines, boxes, text).
     - ``budget`` — the leash position.
     - ``previous_turn`` — the last turn's conclusion in one line, or ``None``.
     - ``fires`` / ``expired`` — live events since the last turn.
@@ -638,6 +738,7 @@ def build_briefing(
         "view": store.data.view.to_dict(),
         "thesis": store.data.thesis.to_dict(),
         "subscriptions": [subscription_briefing(s, now) for s in open_subs],
+        "drawings": [_drawing_briefing(d) for d in store.open_drawings(now)],
         "budget": store.data.budget.to_dict(),
         "previous_turn": _previous_turn(store),
         "fires": [_fire_briefing(f, now, live=True) for f in fires],
@@ -680,15 +781,32 @@ CHAT_SYSTEM_PROMPT = (
     "the level at 4115?'. Read the intent of each message and reply to it directly.\n"
     "\n"
     "Your abilities (the full tool schemas are supplied with each request):\n"
-    "- READ the market with tools: set_view chooses what you look at (symbol, "
-    "timeframe, families, bars, offset); render draws that chart as an "
-    "image for you to reason over; level_lookup gives exact prices for levels, "
-    "families or price neighbourhoods — this is your only source of a number you "
-    "may state.\n"
+    "- READ the market with tools: set_view chooses the chart view; render draws "
+    "that chart as an image for you to reason over; level_lookup gives exact prices "
+    "for chart tags, existing level keys, or price neighbourhoods — this is your "
+    "only source of a level price you may state.\n"
     "- ACT in the propose-only context: add_pin/release_pin keep a level across "
     "views; add_watch/cancel_watch arm condition alerts from the vocabulary; "
     "set_thesis records your current read; add_note records a memory; "
     "propose_trade emits a trade PLAN (never an order — there is no order tool).\n"
+    "- NAVIGATE the live chart with data coordinates: use `fit_region` with candle-index bounds and price bounds "
+    "to frame a zone (five context candles and 15% vertical padding by default); use `zoom_at_point` for anchored "
+    "zoom, with factors above 1 zooming in and below 1 zooming out. Read the returned visible candle count, pixels "
+    "per candle, visible price range, and pixels per price unit to choose scale changes. Use `reset_view` to restore "
+    "the timeframe default. Every action returns a fresh screenshot and coordinate map; do not scale with pixel paths.\n"
+    "- You may use `set_view` with `chart_type=\"line\"` when close structure is easier to read. "
+    "The returned render includes confirmed turning-point dots and their normal candle indexes; "
+    "index 0 remains the newest candle.\n"
+    "- Use `candle_lookup` with inclusive `from_index`/`to_index` bounds; index 0 is newest, "
+    "matching chart_control, and no more than 20 candles are returned. For example, request "
+    "9 through 15 to retrieve only candles 10 through 16. The result is newest-first and each "
+    "candle includes its chart index and timestamp. Request only the range needed.\n"
+    "- DRAW on the live chart only after `chart_control` `observe`. Its coordinate_map "
+    "uses index 0 for the newest candle and larger indices for older candles. "
+    "`candle_lookup` uses the same newest-first candle indexes as the chart; request only "
+    "the inclusive range needed (at most 20 candles). Draw only one item at a time: preview it, then "
+    "confirm with that preview_id and the newest view_id returned by the preview before "
+    "starting another drawing.\n"
     "\n"
     "When to use tools — you decide, from the operator's intent:\n"
     "- A greeting, small talk, or a question about the strategy itself needs no "
@@ -726,6 +844,7 @@ CHAT_HISTORY_CHARS = 280
 def build_chat_system_prompt(
     playbook: str = "",
     enabled_families: Optional[Sequence[str]] = None,
+    interactive_chart: bool = False,
 ) -> str:
     """The chat panel's system prompt: the chat persona + the strategy content.
 
@@ -735,7 +854,22 @@ def build_chat_system_prompt(
     persona plus the playbook the operator owns — introduced as *the strategy
     we are trading* — and the condition vocabulary (so an armed watch is real).
     """
-    parts: List[str] = [CHAT_SYSTEM_PROMPT]
+    chat_prompt = CHAT_SYSTEM_PROMPT
+    if interactive_chart:
+        chat_prompt = chat_prompt.replace(
+            "- ACT in the propose-only context: add_pin/release_pin keep a level across "
+            "views; add_watch/cancel_watch arm condition alerts from the vocabulary; ",
+            "- ACT in the propose-only context: add_watch/cancel_watch arm condition alerts from the vocabulary; ",
+        ).replace(
+            "(it already carries the live price, open watches, thesis and pins); ",
+            "(it already carries the live price, open watches and thesis); ",
+        )
+        chat_prompt += (
+            "\n\nInteractive drawing controls: do not use level pins in this chart session. "
+            "Use set_drawing_lock with drawing_id to lock/unlock one drawing, or all=true "
+            "to lock/unlock every drawing. Locked drawings stay visible across timeframes."
+        )
+    parts: List[str] = [chat_prompt]
     knowledge = knowledge_layer(enabled_families=enabled_families).strip()
     if knowledge:
         parts.append(
@@ -755,7 +889,9 @@ def build_chat_system_prompt(
             "No strategy file is loaded: run with your own reading and say so "
             "when the operator asks about the strategy."
         )
-    parts.append(_CONDITION_VOCABULARY)
+    conditions = _condition_vocabulary(enabled_families)
+    if conditions:
+        parts.append(conditions)
     return "\n\n".join(parts)
 
 

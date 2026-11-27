@@ -32,10 +32,12 @@ clear message rather than at import time.
 from __future__ import annotations
 
 import email.utils
+import http.client
 import json
 import logging
 import os
 import re
+import socket
 import threading
 import time
 from collections import deque
@@ -44,6 +46,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Dict, List, Optional
 
 from agentic._time import as_aware
+from agentic.chart_control import ChartActionBroker, ChartActionError, MAX_ACTION_WAIT_S
 from agentic.agent_loop import (
     MAX_TOOL_ROUNDS,
     AgentLoop,
@@ -163,6 +166,21 @@ def _settings_families() -> List[str]:
     except Exception:  # noqa: BLE001 — degrade to the shipped default
         from agentic.feed import KNOWN_FAMILIES
         return list(KNOWN_FAMILIES)
+
+
+def _settings_drawing_tools() -> List[str]:
+    """Read the operator's enabled drawing tools — live, per turn.
+
+    Injected into the :class:`~agentic.agent_loop.AgentLoop` (``drawing_tools=``):
+    the loop is a pure module, so this settings-tab read lives here. A failure
+    in the registry degrades in the loop to *all* drawing tools, so a broken
+    ``config/drawing_tools_state.json`` can never silence the agent entirely.
+    """
+    try:
+        from strategy.drawing_tools_registry import enabled_drawing_tools
+        return enabled_drawing_tools()
+    except Exception:  # noqa: BLE001 — degrade to all drawing tools
+        return ["draw_line", "draw_box", "remove_drawing", "clear_drawings"]
 
 
 @dataclass
@@ -477,6 +495,22 @@ def make_transport(config: AgentConfig) -> Transport:
                     )
                     time.sleep(wait)
                     continue
+                except (TimeoutError, socket.timeout, ConnectionError, http.client.HTTPException) as exc:
+                    connect_attempts += 1
+                    if connect_attempts > TRANSPORT_CONNECT_RETRIES:
+                        raise RuntimeError(
+                            f"agent transport connection timed out or closed after {connect_attempts} retries: {exc}"
+                        ) from exc
+                    wait = min(
+                        TRANSPORT_CONNECT_BACKOFF_S * (2.0 ** (connect_attempts - 1)),
+                        TRANSPORT_RETRY_CAP_S,
+                    )
+                    logger.info(
+                        "agent transport timeout/disconnect; retry %d/%d in %.1fs",
+                        connect_attempts, TRANSPORT_CONNECT_RETRIES, wait,
+                    )
+                    time.sleep(wait)
+                    continue
 
     return _transport
 
@@ -647,6 +681,39 @@ class AgentService:
         self._activity_lock = threading.Lock()
         self._activity_seq = 0
         self._activity_events = deque(maxlen=500)
+        self._chart_action_broker = ChartActionBroker()
+        self._chart_action_context = threading.local()
+
+    def request_chart_action(
+        self, action: Dict[str, Any], *, timeout: float = MAX_ACTION_WAIT_S
+    ) -> Dict[str, Any]:
+        """Emit an interactive action to the active chat client and await its reply.
+
+        This is injected into the pure agent tool registry only for chat turns.
+        Autonomous/background runs have no browser client and fail promptly.
+        """
+        emit = getattr(self._chart_action_context, "emit", None)
+        if not callable(emit):
+            raise ChartActionError("interactive chart control requires an active dashboard chat")
+        scope_id = str(getattr(self._chart_action_context, "scope_id", "") or "")
+        initial_view_id = str(getattr(self._chart_action_context, "view_id", "") or "")
+        if not scope_id:
+            raise ChartActionError("interactive chart control has no active chat scope")
+        action = dict(action or {})
+        action.setdefault("view_id", initial_view_id)
+        response = self._chart_action_broker.request(
+            action, emit, scope_id=scope_id, timeout=timeout,
+        )
+        if response.get("view_id"):
+            self._chart_action_context.view_id = str(response["view_id"])
+        return response
+
+    def respond_chart_action(self, action_id: str, response: Dict[str, Any]) -> bool:
+        """Resolve the one pending browser action; unknown IDs are stale requests."""
+        return self._chart_action_broker.respond(action_id, response)
+
+    def cancel_chart_action(self, reason: str = "chat stream closed", *, scope_id: str = "") -> None:
+        self._chart_action_broker.cancel(reason, scope_id=scope_id)
 
     def emit_activity(self, event: str, payload: Dict[str, Any]) -> None:
         """Append one bounded, JSON-safe event for the panel's SSE feed."""
@@ -723,6 +790,7 @@ class AgentService:
             activity=self.emit_activity,
             leash=_settings_leash,
             families=_settings_families,
+            drawing_tools=_settings_drawing_tools,
             checkpoint=self._write_checkpoint,
         )
 
@@ -1025,7 +1093,10 @@ class AgentService:
                 self._resolve_orders("request")
         return outcome
 
-    def chat_turn(self, message: str, emit: Optional[Callable[[str, Dict[str, Any]], None]] = None) -> Dict[str, Any]:
+    def chat_turn(
+        self, message: str, emit: Optional[Callable[[str, Dict[str, Any]], None]] = None,
+        *, chart_scope_id: str = "", chart_view_id: str = "",
+    ) -> Dict[str, Any]:
         """A free-form chat turn: the human asks, the agent answers using tools.
 
         Same prompt, same tools as the autonomous agent — no order tool, no
@@ -1050,9 +1121,18 @@ class AgentService:
                     "manifest": {},
                     "output": {},
                 }
+            prior_emit = getattr(self._chart_action_context, "emit", None)
+            prior_scope_id = getattr(self._chart_action_context, "scope_id", None)
+            prior_view_id = getattr(self._chart_action_context, "view_id", None)
+            if emit is not None:
+                self._chart_action_context.emit = emit
+                self._chart_action_context.scope_id = str(chart_scope_id or "")
+                self._chart_action_context.view_id = str(chart_view_id or "")
             try:
                 result = self._loop().chat_turn(
                     str(message or "").strip(), activity=emit,
+                    chart_action=self.request_chart_action if chart_scope_id and chart_view_id else None,
+                    chart_view_id=chart_view_id,
                 )
             except Exception as exc:  # noqa: BLE001 — report, never raise out
                 self._record_failure("chat_turn", exc)
@@ -1068,6 +1148,28 @@ class AgentService:
                     "manifest": {},
                     "output": {},
                 }
+            finally:
+                if prior_emit is None:
+                    try:
+                        del self._chart_action_context.emit
+                    except AttributeError:
+                        pass
+                else:
+                    self._chart_action_context.emit = prior_emit
+                if prior_scope_id is None:
+                    try:
+                        del self._chart_action_context.scope_id
+                    except AttributeError:
+                        pass
+                else:
+                    self._chart_action_context.scope_id = prior_scope_id
+                if prior_view_id is None:
+                    try:
+                        del self._chart_action_context.view_id
+                    except AttributeError:
+                        pass
+                else:
+                    self._chart_action_context.view_id = prior_view_id
             self._remember_render_from_chat(result)
             self.emit_activity(
                 "chat_turn_finished",
@@ -1092,7 +1194,7 @@ class AgentService:
                 "output": dict(result.output or {}),
             }
 
-    def chat_stream(self, message: str):
+    def chat_stream(self, message: str, *, chart_view_id: str = ""):
         """Yield ``(event, payload)`` pairs for one chat turn, live.
 
         The turn runs on a daemon thread (it can take a minute or more at a
@@ -1106,8 +1208,10 @@ class AgentService:
         """
         import queue as _queue
         import threading as _threading
+        import uuid as _uuid
 
         q: _queue.Queue = _queue.Queue()
+        scope_id = _uuid.uuid4().hex
 
         def emit(event: str, data: Optional[Dict[str, Any]] = None) -> None:
             try:
@@ -1117,8 +1221,12 @@ class AgentService:
 
         def run() -> None:
             try:
-                emit("start", {"message": str(message or ""), "mode": str(self.config.mode)})
-                result = self.chat_turn(message, emit=emit)
+                emit("start", {
+                    "message": str(message or ""), "mode": str(self.config.mode),
+                    "chart_scope_id": scope_id,
+                    "chart_view_id": str(chart_view_id or ""),
+                })
+                result = self.chat_turn(message, emit=emit, chart_scope_id=scope_id, chart_view_id=chart_view_id)
                 emit("done", result)
             except Exception as exc:  # noqa: BLE001 — every stream must end
                 self._record_failure("chat_stream", exc)
@@ -1132,11 +1240,20 @@ class AgentService:
 
         worker = _threading.Thread(target=run, name="agent-chat-turn", daemon=True)
         worker.start()
-        while True:
-            item = q.get()
-            if item is None:
-                return
-            yield item
+        try:
+            while True:
+                try:
+                    item = q.get(timeout=15.0)
+                except _queue.Empty:
+                    # Keep proxies and browser clients from treating a slow model
+                    # round as a dead stream. The model work continues on worker.
+                    yield ("heartbeat", {"at": time.time()})
+                    continue
+                if item is None:
+                    return
+                yield item
+        finally:
+            self.cancel_chart_action("chat stream disconnected", scope_id=scope_id)
 
     def _remember_render_from_chat(self, result: ChatTurnResult) -> None:
         """Cache the last chat render so the panel can serve it."""
@@ -1298,6 +1415,7 @@ class AgentService:
             store.data.thesis = Thesis()
             store.data.turns.clear()
             store.data.proposals.clear()
+            store.data.drawings.clear()
             store.data.agent.last_evaluated_at = None
             store.save()
             self._write_checkpoint(None)
@@ -1392,6 +1510,7 @@ class AgentService:
             "subscriptions": subscriptions,
             "pins": pins,
             "proposals": [p.to_dict() for p in store.data.proposals],
+            "drawings": [d.to_dict() for d in store.data.drawings],
             "budget": store.data.budget.to_dict(),
             "recent_turns": self._turn_rows(PANEL_TURNS),
             "last_render": dict(self._last_render),

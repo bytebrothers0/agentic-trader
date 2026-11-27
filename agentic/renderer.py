@@ -45,7 +45,7 @@ from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Seque
 from agentic._time import as_aware
 from agentic.feed import Bars, FeedSnapshot, LevelRecord
 from agentic.lookup import level_view
-from agentic.models import LevelStatus, Serde
+from agentic.models import Drawing, LevelStatus, Serde
 
 # --------------------------------------------------------------------------- #
 # Layout constants
@@ -170,7 +170,8 @@ MAX_RAYS_PER_FAMILY = 80
 #: one ends one step past its life event, capped at the same 3 steps. BOS rays
 #: reach the close-through candle; zone boxes keep their full formation→fill span.
 _SPAN_BARS = 3
-_RIGHT_GAP_BARS = 8
+_RIGHT_GAP_BARS = 8  # level-ray cap near the image edge, independent of viewport margin
+_RIGHT_GAP_CELLS = 3
 
 _CANDLE_WIDTH = 0.6
 _WICK_LINEWIDTH = 1.0
@@ -183,7 +184,10 @@ _LEVEL_STYLE = "-"
 _TAG_FONTSIZE = 8
 _HEADER_FONTSIZE = 9
 _TICK_FONTSIZE = 9
-_TICKS_PER_PANE = 6
+_TICKS_PER_PANE = 10
+_PRICE_GRID_CELLS = 25
+_PRICE_BOTTOM_MARGIN_CELLS = 5
+_PRICE_TOP_MARGIN_CELLS = 1
 
 #: Fixed axes margins. A layout engine (``tight_layout``) is expensive and forces
 #: an extra full draw pass inside ``savefig``; fixed margins are cheaper *and*
@@ -402,6 +406,8 @@ class Renderer:
         panes: Sequence["Pane"] = (),
         layout: str = "single",
         offset: int = 0,
+        drawings: Sequence[Drawing] = (),
+        chart_type: str = "candles",
     ) -> RenderResult:
         """Render the perception to a deterministic PNG + manifest.
 
@@ -424,10 +430,14 @@ class Renderer:
         manifest's ``window`` (it does not change the pixels).
         """
         thesis: Set[str] = {str(k) for k in (thesis_level_keys or ())}
+        chart_type = str(chart_type or "candles").lower()
+        if chart_type not in {"candles", "line"}:
+            raise ValueError("chart_type must be 'candles' or 'line'")
         pane_list = list(panes or ())
         if layout == "split" and len(pane_list) > 1:
             return self._render_split(
-                pane_list, thesis, out_dir, int(offset), pins=list(pins or ())
+                pane_list, thesis, out_dir, int(offset), pins=list(pins or ()),
+                drawings=drawings, chart_type=chart_type,
             )
 
         # The screenshot-size invariant: a pane wider than ``max_bars_per_pane``
@@ -443,14 +453,14 @@ class Renderer:
         drawn, hidden = self._visible(levels, pinned_keys)
         display_tags = self._display_tags(drawn, pinned_keys)
 
-        price_range = self._price_range(bars, drawn)
+        price_range = self._price_range(bars, drawn, chart_type=chart_type)
         entries = self._entries(drawn, display_tags, pinned_keys, thesis, snapshot)
         # Canonical manifest order, so a permuted `pins` cannot reorder the keys
         # of an otherwise identical render.
         entries = {tag: entries[tag] for tag in sorted(entries)}
 
         png = self._draw(snapshot, bars, drawn, display_tags, pinned_keys,
-                         price_range, hidden)
+                         price_range, hidden, drawings=drawings, chart_type=chart_type)
         sha = hashlib.sha256(png).hexdigest()
         render_id = f"r_{sha[:16]}"
 
@@ -465,12 +475,14 @@ class Renderer:
             "render_id": render_id,
             "symbol": snapshot.symbol,
             "timeframe": snapshot.timeframe,
+            "chart_type": chart_type,
             "window": self._window(bars, offset),
             "rendered_at": _iso_z(self._clock()),
             "price_range": [lo, hi],
             "bars_context": self._bars_context(
                 bars, current_bar_may_be_open=(snapshot.price_basis == "live")
             ),
+            **({"line_chart": self._line_chart_context(bars)} if chart_type == "line" else {}),
             "hidden_levels": hidden,
             "image": {
                 "path": path,
@@ -478,6 +490,20 @@ class Renderer:
                 "height": self.height,
             },
             "tags": {tag: entry.to_dict() for tag, entry in entries.items()},
+            "agent_drawings": [
+                {
+                    "id": d.id,
+                    "type": d.type,
+                    "timeframe": d.timeframe,
+                    "points": d.points,
+                    "style": d.style,
+                    "text": d.text,
+                    "created_at": d.created_at.isoformat() if d.created_at else None,
+                    "expires_at": d.expires_at.isoformat() if d.expires_at else None,
+                    "reason": d.reason,
+                }
+                for d in drawings
+            ],
         }
 
         return RenderResult(
@@ -497,6 +523,8 @@ class Renderer:
         out_dir: Optional[str],
         offset: int,
         pins: Sequence[LevelRecord] = (),
+        drawings: Sequence[Drawing] = (),
+        chart_type: str = "candles",
     ) -> RenderResult:
         """The multi-pane render: stacked panes, independent y-ranges, merged tags.
 
@@ -527,7 +555,7 @@ class Renderer:
             if index >= 1:
                 prefix = f"P{index + 1}:"
                 display_tags = {key: f"{prefix}{tag}" for key, tag in display_tags.items()}
-            price_range = self._price_range(pane.bars, visible)
+            price_range = self._price_range(pane.bars, visible, chart_type=chart_type)
             entries = self._entries(visible, display_tags, pinned_keys, thesis, pane.snapshot)
             entries = {tag: entries[tag] for tag in sorted(entries)}
             merged_entries.update(entries)
@@ -536,12 +564,14 @@ class Renderer:
             )
             pane_manifest.append({
                 "timeframe": pane.snapshot.timeframe,
+                "chart_type": chart_type,
                 "window": self._window(pane.bars, offset),
                 "price_range": [price_range[0], price_range[1]],
                 "bars_context": self._bars_context(
                     pane.bars,
                     current_bar_may_be_open=(pane.snapshot.price_basis == "live"),
                 ),
+                **({"line_chart": self._line_chart_context(pane.bars)} if chart_type == "line" else {}),
                 "hidden_levels": hidden,
                 "current_price": float(pane.snapshot.current_price),
                 "atr": float(pane.snapshot.atr),
@@ -549,7 +579,7 @@ class Renderer:
             })
 
         merged_entries = {tag: merged_entries[tag] for tag in sorted(merged_entries)}
-        png = self._draw_panes(drawn_panes)
+        png = self._draw_panes(drawn_panes, drawings=drawings, chart_type=chart_type)
         sha = hashlib.sha256(png).hexdigest()
         render_id = f"r_{sha[:16]}"
 
@@ -566,7 +596,9 @@ class Renderer:
             "render_id": render_id,
             "symbol": primary_snapshot.snapshot.symbol,
             "timeframe": primary_snapshot.snapshot.timeframe,
+            "chart_type": chart_type,
             "window": self._window(primary_snapshot.bars, offset),
+            **({"line_chart": self._line_chart_context(primary_snapshot.bars)} if chart_type == "line" else {}),
             "rendered_at": _iso_z(self._clock()),
             "price_range": [lo, hi],
             "image": {
@@ -576,6 +608,20 @@ class Renderer:
             },
             "tags": {tag: entry.to_dict() for tag, entry in merged_entries.items()},
             "panes": pane_manifest,
+            "agent_drawings": [
+                {
+                    "id": d.id,
+                    "type": d.type,
+                    "timeframe": d.timeframe,
+                    "points": d.points,
+                    "style": d.style,
+                    "text": d.text,
+                    "created_at": d.created_at.isoformat() if d.created_at else None,
+                    "expires_at": d.expires_at.isoformat() if d.expires_at else None,
+                    "reason": d.reason,
+                }
+                for d in drawings
+            ],
         }
 
         return RenderResult(
@@ -949,10 +995,35 @@ class Renderer:
 
     @staticmethod
     def _x_limits(count: int) -> Tuple[float, float]:
-        """Keep eight empty bar slots between the latest candle and price rail."""
+        """Keep three timestamp-grid cells between the latest candle and price rail."""
         if count <= 0:
             return -1.0, 1.0
-        return -1.0, float(count - 1 + _RIGHT_GAP_BARS)
+        cell_bars = count / float(_TICKS_PER_PANE)
+        return -1.0, float(count + _RIGHT_GAP_CELLS * cell_bars)
+
+    @staticmethod
+    def _price_grid_step(price_range: Tuple[float, float]) -> float:
+        """Price distance represented by one of the 25 vertical grid cells."""
+        y_lo, y_hi = (float(price_range[0]), float(price_range[1]))
+        span = y_hi - y_lo
+        content_cells = (
+            _PRICE_GRID_CELLS
+            - _PRICE_BOTTOM_MARGIN_CELLS
+            - _PRICE_TOP_MARGIN_CELLS
+        )
+        if span <= 0.0:
+            return max(abs(y_lo) * 0.001, 1.0)
+        return span / float(content_cells)
+
+    @classmethod
+    def _price_limits(cls, price_range: Tuple[float, float]) -> Tuple[float, float]:
+        """Add five grid cells below and one grid cell above plotted content."""
+        y_lo, y_hi = (float(price_range[0]), float(price_range[1]))
+        step = cls._price_grid_step(price_range)
+        return (
+            y_lo - _PRICE_BOTTOM_MARGIN_CELLS * step,
+            y_hi + _PRICE_TOP_MARGIN_CELLS * step,
+        )
 
     def _line_width(self, pixels: float = 1.0) -> float:
         """Convert a target pixel width to matplotlib points for this renderer."""
@@ -960,17 +1031,22 @@ class Renderer:
 
     @staticmethod
     def _price_range(
-        bars: Bars, levels: Sequence[LevelRecord]
+        bars: Bars, levels: Sequence[LevelRecord], *, chart_type: str = "candles",
     ) -> Tuple[float, float]:
-        """The drawn price range: candle extremes, level prices, and zone bands.
+        """The drawn price range: chart values, level prices, and zone bands.
 
         Level *rays* extend the range (the dashboard's autoscale includes every
         price series a ray is drawn at), and band extents for the zone families
         painted as boxes **and for CRT — both range boundaries are now drawn**.
         QM's untainted range stays information-only.
         """
-        lows: List[float] = [float(v) for v in bars.low]
-        highs: List[float] = [float(v) for v in bars.high]
+        if chart_type == "line":
+            closes = [float(v) for v in bars.close]
+            lows = list(closes)
+            highs = list(closes)
+        else:
+            lows = [float(v) for v in bars.low]
+            highs = [float(v) for v in bars.high]
         for level in levels:
             lows.append(float(level.price))
             highs.append(float(level.price))
@@ -983,6 +1059,31 @@ class Renderer:
             return 0.0, 0.0
         return min(lows), max(highs)
 
+    @staticmethod
+    def _line_chart_context(bars: Bars) -> Dict[str, Any]:
+        """Return confirmed close pivots in the chart's newest-first index space."""
+        count = len(bars.times)
+        closes = [float(value) for value in bars.close]
+        turns: List[Dict[str, Any]] = []
+        # Leave one full candle after the candidate to confirm the turn; the
+        # final loaded candle can still be forming on a live chart.
+        for i in range(1, count - 2):
+            previous, current, following = closes[i - 1], closes[i], closes[i + 1]
+            kind = "high" if current > previous and current >= following else (
+                "low" if current < previous and current <= following else ""
+            )
+            if kind:
+                turns.append({
+                    "index": count - 1 - i,
+                    "time": int(bars.times[i]),
+                    "price": current,
+                    "kind": kind,
+                })
+        return {
+            "turning_point_rule": "confirmed three-candle close pivot; each marker is at that candle's close",
+            "turning_points": turns,
+        }
+
     def _draw(
         self,
         snapshot: FeedSnapshot,
@@ -992,6 +1093,8 @@ class Renderer:
         pinned_keys: Set[str],
         price_range: Tuple[float, float],
         hidden: int = 0,
+        drawings: Sequence[Drawing] = (),
+        chart_type: str = "candles",
     ) -> bytes:
         plt, rectangle, _ = _vision_stack()
         fig, ax = plt.subplots(
@@ -1001,8 +1104,12 @@ class Renderer:
             fig.patch.set_facecolor(_BG)
             ax.set_facecolor(_BG)
             fig.subplots_adjust(**_MARGINS)
-            self._draw_candles(ax, bars, rectangle)
+            if chart_type == "line":
+                self._draw_line_chart(ax, bars)
+            else:
+                self._draw_candles(ax, bars, rectangle)
             self._draw_levels(ax, bars, levels, display_tags, pinned_keys)
+            self._draw_agent_drawings(ax, bars, drawings)
             self._draw_chrome(
                 ax, snapshot, bars, price_range,
                 drawn_count=len(levels), hidden_count=hidden,
@@ -1014,6 +1121,8 @@ class Renderer:
     def _draw_panes(
         self,
         drawn: Sequence[Tuple[Pane, Sequence[LevelRecord], Dict[str, str], Set[str], Tuple[float, float], int]],
+        drawings: Sequence[Drawing] = (),
+        chart_type: str = "candles",
     ) -> bytes:
         """Draw the panes stacked top→bottom on one figure.
 
@@ -1037,8 +1146,12 @@ class Renderer:
                 axes.ravel(), drawn
             ):
                 ax.set_facecolor(_BG)
-                self._draw_candles(ax, pane.bars, rectangle)
+                if chart_type == "line":
+                    self._draw_line_chart(ax, pane.bars)
+                else:
+                    self._draw_candles(ax, pane.bars, rectangle)
                 self._draw_levels(ax, pane.bars, levels, display_tags, pinned_keys)
+                self._draw_agent_drawings(ax, pane.bars, drawings)
                 self._draw_chrome(
                     ax, pane.snapshot, pane.bars, price_range,
                     drawn_count=len(levels), hidden_count=hidden,
@@ -1084,6 +1197,30 @@ class Renderer:
                     )
                 )
 
+    def _draw_line_chart(self, ax: Any, bars: Bars) -> None:
+        """Close-price line with black dots only at confirmed local turns."""
+        count = len(bars.times)
+        closes = [float(value) for value in bars.close]
+        if not count:
+            return
+        x = list(range(count))
+        ax.plot(x, closes, color=_CANDLE_EDGE, linewidth=self._line_width(1.5), zorder=3)
+        peaks: List[Tuple[int, float]] = []
+        troughs: List[Tuple[int, float]] = []
+        for i in range(1, count - 2):
+            previous, current, following = closes[i - 1], closes[i], closes[i + 1]
+            if current > previous and current >= following:
+                peaks.append((i, current))
+            elif current < previous and current <= following:
+                troughs.append((i, current))
+        for points in (peaks, troughs):
+            if points:
+                px, py = zip(*points)
+                ax.scatter(
+                    px, py, s=12,
+                    facecolors=_CANDLE_EDGE, edgecolors=_BG,
+                    linewidths=self._line_width(0.7), zorder=4,
+                )
     def _draw_levels(
         self,
         ax: Any,
@@ -1211,6 +1348,103 @@ class Renderer:
                 zorder=6,
             )
 
+    def _draw_agent_drawings(
+        self,
+        ax: Any,
+        bars: Bars,
+        drawings: Sequence[Drawing],
+    ) -> None:
+        """Overlay agent-authored annotations: lines, boxes, text.
+
+        Coordinates are data coordinates (time, price) mapped to bar indices and
+        y-values. Styled to match the chart theme: agent blue dashed lines,
+        pale agent-blue boxes with blue borders, and agent-blue text labels.
+        These are distinct from indicator ink (black solid rays, colored zones).
+        """
+        count = max(len(bars.times), 1)
+        if count < 2:
+            return
+
+        y_lo, y_hi = float(ax.get_ylim()[0]), float(ax.get_ylim()[1])
+        x_lo, x_hi = float(ax.get_xlim()[0]), float(ax.get_xlim()[1])
+
+        def _x_index(when) -> int:
+            return bars.index_at_or_before(when)
+
+        def _y(price: float) -> float:
+            return float(price)
+
+        for d in drawings:
+            tf = str(d.timeframe or "")
+            points = d.points or []
+            style = dict(d.style or {})
+            color = str(style.get("color", "#000000"))
+            width = float(style.get("width", 1.0))
+            dash = bool(style.get("dash", False))
+            linestyle = "--" if dash else "-"
+            alpha = float(style.get("alpha", 1.0))
+            text = str(d.text or "")
+            font_size = float(style.get("fontSize", 8))
+
+            if d.type == "line" and len(points) >= 2:
+                x0 = _x_index(points[0].get("time"))
+                x1 = _x_index(points[1].get("time"))
+                y0 = _y(float(points[0].get("price", 0.0)))
+                y1 = _y(float(points[1].get("price", 0.0)))
+                if x0 >= 0 and x1 >= 0:
+                    ax.plot(
+                        [x0, x1], [y0, y1],
+                        color=color, alpha=alpha,
+                        linewidth=self._line_width(width),
+                        linestyle=linestyle, zorder=5,
+                    )
+                    if text:
+                        ax.text(
+                            (x0 + x1) / 2.0, (y0 + y1) / 2.0, text,
+                            color=color, alpha=alpha,
+                            fontsize=font_size, fontweight="normal",
+                            ha="center", va="bottom", zorder=6,
+                        )
+
+            elif d.type == "box" and len(points) >= 2:
+                x0 = _x_index(points[0].get("time"))
+                x1 = _x_index(points[1].get("time"))
+                y0 = _y(float(points[0].get("price", 0.0)))
+                y1 = _y(float(points[1].get("price", 0.0)))
+                if x0 >= 0 and x1 >= 0:
+                    lo_x, hi_x = sorted([x0, x1])
+                    lo_y, hi_y = sorted([y0, y1])
+                    ax.fill_between(
+                        [lo_x, hi_x], lo_y, hi_y,
+                        color=color, alpha=alpha * 0.15,
+                        linewidth=0, zorder=3,
+                    )
+                    ax.plot(
+                        [lo_x, hi_x, hi_x, lo_x, lo_x],
+                        [lo_y, lo_y, hi_y, hi_y, lo_y],
+                        color=color, alpha=alpha,
+                        linewidth=self._line_width(width),
+                        linestyle=linestyle, zorder=4,
+                    )
+                    if text:
+                        ax.text(
+                            (lo_x + hi_x) / 2.0, lo_y, text,
+                            color=color, alpha=alpha,
+                            fontsize=font_size, fontweight="normal",
+                            ha="center", va="bottom", zorder=6,
+                        )
+
+            elif d.type == "text" and len(points) >= 1:
+                x = _x_index(points[0].get("time"))
+                y = _y(float(points[0].get("price", 0.0)))
+                if x >= 0:
+                    ax.text(
+                        x, y, text,
+                        color=color, alpha=alpha,
+                        fontsize=font_size, fontweight="normal",
+                        ha="left", va="bottom", zorder=6,
+                    )
+
     def _draw_chrome(
         self,
         ax: Any,
@@ -1222,14 +1456,15 @@ class Renderer:
     ) -> None:
         """Draw the header, price rail, scale, and date axis.
 
-        The header reports hidden levels when the ray budget applies. Eight blank
-        bar slots remain between the latest candle and the price scale.
+        The header reports hidden levels when the ray budget applies. Three
+        timestamp-grid cells remain between the latest candle and price scale;
+        the lowest plotted price has five price-grid cells below it.
         """
-        from matplotlib.ticker import FuncFormatter
+        from matplotlib.ticker import FuncFormatter, MultipleLocator
 
         count = len(bars.times)
         y_lo, y_hi = price_range
-        pad = (y_hi - y_lo) * 0.05 if y_hi != y_lo else 1.0
+        price_grid_step = self._price_grid_step(price_range)
 
         current_price = float(snapshot.current_price)
         ax.axhline(current_price, color=_PRICE, alpha=0.45,
@@ -1270,7 +1505,8 @@ class Renderer:
         )
 
         ax.set_xlim(*self._x_limits(count))
-        ax.set_ylim(y_lo - pad, y_hi + pad)
+        ax.set_ylim(*self._price_limits(price_range))
+        ax.yaxis.set_major_locator(MultipleLocator(price_grid_step))
         ax.grid(True, color=_GRID, linewidth=0.6, alpha=0.9)
         ax.set_axisbelow(True)
         # The date axis is real: the agent reads *when* its window starts and
@@ -1279,11 +1515,16 @@ class Renderer:
         # from the previous tick — same-day ticks show clock times, so a window
         # sitting on one session doesn't print "16 Oct" five times.
         if count:
-            step = max(1, count // _TICKS_PER_PANE)
-            ticks = list(range(0, count, step))
+            cell_bars = count / float(_TICKS_PER_PANE)
+            total_cells = _TICKS_PER_PANE + _RIGHT_GAP_CELLS
+            ticks = [cell_bars * i for i in range(total_cells + 1)]
             labels: List[str] = []
             previous_date: Optional[str] = None
-            for i in ticks:
+            for tick_index, tick_x in enumerate(ticks):
+                if tick_index > _TICKS_PER_PANE:
+                    labels.append("")
+                    continue
+                i = min(count - 1, max(0, int(round(tick_x))))
                 day = _date_of(bars.times[i])
                 labels.append(
                     _iso_date(bars.times[i]) if day != previous_date

@@ -1,0 +1,7 @@
+{
+  "draw_line": true,
+  "draw_box": true,
+  "draw_text": true,
+  "remove_drawing": true,
+  "clear_drawings": true
+}

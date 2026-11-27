@@ -1,0 +1,56 @@
+- generic [ref=f1e1]:
+  - banner [ref=f1e2]:
+    - generic "Agentic Drawing Dashboard" [ref=f1e3]:
+      - generic [ref=f1e8]:
+        - generic [ref=f1e9]: AGENTIC DRAWING DASHBOARD
+        - generic [ref=f1e10]: Agent chat • chart annotations • XAUUSDm
+    - generic [ref=f1e11]:
+      - combobox [ref=f1e13] [cursor=pointer]:
+        - option "XAUUSDm (Gold)" [selected]
+      - generic [ref=f1e14]:
+        - generic [ref=f1e15]: "LAST:"
+        - generic [ref=f1e16]: "--.--"
+    - generic [ref=f1e17]:
+      - button "MN" [ref=f1e18] [cursor=pointer]
+      - button "W1" [ref=f1e19] [cursor=pointer]
+      - button "D1" [ref=f1e20] [cursor=pointer]
+      - button "4H" [ref=f1e21] [cursor=pointer]
+      - button "1H" [ref=f1e22] [cursor=pointer]
+      - button "More ▾" [ref=f1e24] [cursor=pointer]
+    - generic [ref=f1e25]:
+      - generic [ref=f1e26]:
+        - generic [ref=f1e27]: "MODE:"
+        - generic [ref=f1e28]: —
+      - generic [ref=f1e29]:
+        - generic [ref=f1e30]: "STATUS:"
+        - generic [ref=f1e31]: —
+    - generic [ref=f1e32]:
+      - button "Refresh chart data" [ref=f1e33] [cursor=pointer]
+      - button "Lock drawings (show across all timeframes)" [ref=f1e39] [cursor=pointer]
+      - button "Clear all agent drawings" [ref=f1e43] [cursor=pointer]
+      - generic [ref=f1e47]: LIVE
+  - main [ref=f1e50]:
+    - complementary [ref=f1e51]:
+      - generic [ref=f1e52]:
+        - heading "Agent Chat" [level=3] [ref=f1e53]
+        - generic [ref=f1e57]: idle
+      - generic [ref=f1e58]:
+        - generic [ref=f1e59]: AGENT DRAWING TOOLS
+        - generic [ref=f1e60]: Controls which drawing tools the agent may use. Toggles persist and apply next turn.
+      - generic [ref=f1e61]: Say something to the agent. It can draw labeled lines and boxes on the chart, look up levels, and propose trades.
+      - generic [ref=f1e63]:
+        - textbox "Ask the agent to draw on the chart…" [active] [ref=f1e64]
+        - button "Send" [ref=f1e65] [cursor=pointer]
+    - generic [ref=f1e66]:
+      - table [ref=f1e71]:
+        - row [ref=f1e72]:
+          - cell
+          - cell [ref=f1e73]
+          - cell [ref=f1e77]
+        - row [ref=f1e81]:
+          - cell
+          - cell [ref=f1e82]
+          - cell [ref=f1e86]
+      - generic [ref=f1e89]:
+        - generic [ref=f1e90]: XAUUSDm • D1
+        - generic [ref=f1e91]: "Drawings: 0 (agent-only)"

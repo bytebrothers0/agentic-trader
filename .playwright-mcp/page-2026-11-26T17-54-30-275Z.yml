@@ -1,0 +1,472 @@
+- generic [ref=f3e1]:
+  - banner [ref=f3e2]:
+    - generic "Agentic Drawing Dashboard" [ref=f3e3]:
+      - generic [ref=f3e8]:
+        - generic [ref=f3e9]: AGENTIC DRAWING DASHBOARD
+        - generic [ref=f3e10]: Agent chat • chart annotations • XAUUSDm
+    - generic [ref=f3e11]:
+      - combobox [ref=f3e13] [cursor=pointer]:
+        - option "XAUAUDm"
+        - option "XAUEURm"
+        - option "XAUGBPm"
+        - option "XAUUSD247m"
+        - option "XAUUSDm" [selected]
+        - option "BTCAUDm"
+        - option "BTCCNHm"
+        - option "BTCJPYm"
+        - option "BTCTHBm"
+        - option "BTCUSDTm"
+        - option "BTCUSDm"
+        - option "BTCXAGm"
+        - option "BTCXAUm"
+        - option "BTCZARm"
+        - option "EURAUDm"
+        - option "EURCADm"
+        - option "EURCHFm"
+        - option "EURCZKm"
+        - option "EURDKKm"
+        - option "EURGBPm"
+        - option "EURHKDm"
+        - option "EURHUFm"
+        - option "EURJPYm"
+        - option "EURMXNm"
+        - option "EURNOKm"
+        - option "EURNZDm"
+        - option "EURPLNm"
+        - option "EURSEKm"
+        - option "EURSGDm"
+        - option "EURTRYm"
+        - option "EURUSDm"
+        - option "EURZARm"
+        - option "GBPAUDm"
+        - option "GBPCADm"
+        - option "GBPCHFm"
+        - option "GBPCZKm"
+        - option "GBPDKKm"
+        - option "GBPHUFm"
+        - option "GBPILSm"
+        - option "GBPJPYm"
+        - option "GBPMXNm"
+        - option "GBPNOKm"
+        - option "GBPNZDm"
+        - option "GBPPLNm"
+        - option "GBPSEKm"
+        - option "GBPSGDm"
+        - option "GBPTRYm"
+        - option "GBPUSDm"
+        - option "GBPZARm"
+        - option "USDAEDm"
+        - option "USDAMDm"
+        - option "USDAOAm"
+        - option "USDARSm"
+        - option "USDAZNm"
+        - option "USDBDTm"
+        - option "USDBGNm"
+        - option "USDBHDm"
+        - option "USDBNDm"
+        - option "USDBOBm"
+        - option "USDBRLm"
+        - option "USDCADm"
+        - option "USDCHFm"
+        - option "USDCLPm"
+        - option "USDCNHm"
+        - option "USDCNYm"
+        - option "USDCOPm"
+        - option "USDCZKm"
+        - option "USDDKKm"
+        - option "USDDZDm"
+        - option "USDEGPm"
+        - option "USDGELm"
+        - option "USDGHSm"
+        - option "USDGTQm"
+        - option "USDHKDm"
+        - option "USDHNLm"
+        - option "USDHRKm"
+        - option "USDHUFm"
+        - option "USDIDRm"
+        - option "USDILSm"
+        - option "USDINRm"
+        - option "USDIQDm"
+        - option "USDISKm"
+        - option "USDJODm"
+        - option "USDJPYm"
+        - option "USDKESm"
+        - option "USDKGSm"
+        - option "USDKRWm"
+        - option "USDKWDm"
+        - option "USDKZTm"
+        - option "USDLBPm"
+        - option "USDLKRm"
+        - option "USDMADm"
+        - option "USDMXNm"
+        - option "USDMYRm"
+        - option "USDMZNm"
+        - option "USDNGNm"
+        - option "USDNOKm"
+        - option "USDNPRm"
+        - option "USDOMRm"
+        - option "USDPHPm"
+        - option "USDPKRm"
+        - option "USDPLNm"
+        - option "USDQARm"
+        - option "USDRONm"
+        - option "USDRUBm"
+        - option "USDRURm"
+        - option "USDSARm"
+        - option "USDSEKm"
+        - option "USDSGDm"
+        - option "USDSYPm"
+        - option "USDTHBm"
+        - option "USDTJSm"
+        - option "USDTMTm"
+        - option "USDTNDm"
+        - option "USDTRYm"
+        - option "USDTWDm"
+        - option "USDUAHm"
+        - option "USDUGXm"
+        - option "USDUZSm"
+        - option "USDVNDm"
+        - option "USDVUVm"
+        - option "USDXOFm"
+        - option "USDZARm"
+        - option "AUDCADm"
+        - option "AUDCHFm"
+        - option "AUDCZKm"
+        - option "AUDDKKm"
+        - option "AUDHUFm"
+        - option "AUDJPYm"
+        - option "AUDMXNm"
+        - option "AUDNOKm"
+        - option "AUDNZDm"
+        - option "AUDPLNm"
+        - option "AUDSEKm"
+        - option "AUDSGDm"
+        - option "AUDTRYm"
+        - option "AUDUSDm"
+        - option "AUDZARm"
+        - option "NZDCADm"
+        - option "NZDCHFm"
+        - option "NZDCZKm"
+        - option "NZDDKKm"
+        - option "NZDHUFm"
+        - option "NZDJPYm"
+        - option "NZDMXNm"
+        - option "NZDNOKm"
+        - option "NZDPLNm"
+        - option "NZDSEKm"
+        - option "NZDSGDm"
+        - option "NZDTRYm"
+        - option "NZDUSDm"
+        - option "NZDZARm"
+        - option "CADCHFm"
+        - option "CADCZKm"
+        - option "CADJPYm"
+        - option "CADMXNm"
+        - option "CADNOKm"
+        - option "CADPLNm"
+        - option "CADTRYm"
+        - option "CHFDKKm"
+        - option "CHFHUFm"
+        - option "CHFJPYm"
+        - option "CHFMXNm"
+        - option "CHFNOKm"
+        - option "CHFPLNm"
+        - option "CHFSEKm"
+        - option "CHFSGDm"
+        - option "CHFTRYm"
+        - option "CHFZARm"
+        - option "1INCHUSDm"
+        - option "AAPLm"
+        - option "AAVEUSDm"
+        - option "ABBVm"
+        - option "ABTm"
+        - option "ADAUSDm"
+        - option "ADBEm"
+        - option "ADPm"
+        - option "AMCm"
+        - option "AMDm"
+        - option "AMGNm"
+        - option "AMTm"
+        - option "AMZNm"
+        - option "ANTm"
+        - option "ATVIm"
+        - option "AUS200m"
+        - option "AVGOm"
+        - option "BABAm"
+        - option "BACm"
+        - option "BATUSDm"
+        - option "BAm"
+        - option "BBBYm"
+        - option "BBm"
+        - option "BCHUSDm"
+        - option "BEKEm"
+        - option "BIDUm"
+        - option "BIIBm"
+        - option "BILIm"
+        - option "BMYm"
+        - option "BNBUSDm"
+        - option "BRQSm"
+        - option "BWPUSDm"
+        - option "BYNDm"
+        - option "CAKEUSDm"
+        - option "CANm"
+        - option "CHTRm"
+        - option "CMCSAm"
+        - option "CMEm"
+        - option "COMPUSDm"
+        - option "COSTm"
+        - option "CSCOm"
+        - option "CSXm"
+        - option "CVSm"
+        - option "CZKPLNm"
+        - option "Cm"
+        - option "DE30m"
+        - option "DKKCZKm"
+        - option "DKKHUFm"
+        - option "DKKJPYm"
+        - option "DKKPLNm"
+        - option "DKKSGDm"
+        - option "DKKZARm"
+        - option "DOGEUSDm"
+        - option "DOTUSDm"
+        - option "DXYm"
+        - option "EAm"
+        - option "EBAYm"
+        - option "EDUm"
+        - option "ENJUSDm"
+        - option "EQIXm"
+        - option "ETHBTCm"
+        - option "ETHUSDm"
+        - option "FBm"
+        - option "FILUSDm"
+        - option "FR40m"
+        - option "FTNTm"
+        - option "FUTUm"
+        - option "Fm"
+        - option "GILDm"
+        - option "GOOGLm"
+        - option "HBARUSDm"
+        - option "HDm"
+        - option "HK50m"
+        - option "HKDJPYm"
+        - option "HTUSDm"
+        - option "HUFJPYm"
+        - option "IBMm"
+        - option "IN50m"
+        - option "INTCm"
+        - option "INTUm"
+        - option "IOSTUSDm"
+        - option "IQm"
+        - option "ISRGm"
+        - option "JDm"
+        - option "JNJm"
+        - option "JP225m"
+        - option "JPMm"
+        - option "KOm"
+        - option "LINKUSDm"
+        - option "LINm"
+        - option "LIm"
+        - option "LLYm"
+        - option "LMTm"
+        - option "LTCUSDm"
+        - option "MANAUSDm"
+        - option "MATICUSDm"
+        - option "MAm"
+        - option "MBTUSDm"
+        - option "MCDm"
+        - option "MDLZm"
+        - option "METAm"
+        - option "MMMm"
+        - option "MOm"
+        - option "MRKm"
+        - option "MSFTm"
+        - option "MSm"
+        - option "MXNJPYm"
+        - option "NFLXm"
+        - option "NIOm"
+        - option "NKEm"
+        - option "NOKDKKm"
+        - option "NOKJPYm"
+        - option "NOKSEKm"
+        - option "NTESm"
+        - option "NVDAm"
+        - option "ORCLm"
+        - option "PDDm"
+        - option "PEPm"
+        - option "PFEm"
+        - option "PGm"
+        - option "PLNDKKm"
+        - option "PLNHUFm"
+        - option "PLNJPYm"
+        - option "PLNSEKm"
+        - option "PMm"
+        - option "PYPLm"
+        - option "REGNm"
+        - option "RLXm"
+        - option "SBUXm"
+        - option "SEKDKKm"
+        - option "SEKJPYm"
+        - option "SEKPLNm"
+        - option "SGDHKDm"
+        - option "SGDJPYm"
+        - option "SNXUSDm"
+        - option "SOLUSDm"
+        - option "SPCXm"
+        - option "STOXX50m"
+        - option "TALm"
+        - option "TETUSDm"
+        - option "THETAUSDm"
+        - option "TIGRm"
+        - option "TMEm"
+        - option "TMOm"
+        - option "TMUSm"
+        - option "TRYDKKm"
+        - option "TRYJPYm"
+        - option "TRYZARm"
+        - option "TSLAm"
+        - option "TSMm"
+        - option "Tm"
+        - option "UK100m"
+        - option "UKOILm"
+        - option "UNHm"
+        - option "UNIUSDm"
+        - option "UPSm"
+        - option "US30_x10m"
+        - option "US30m"
+        - option "US500_x100m"
+        - option "US500m"
+        - option "USOILm"
+        - option "USTEC_x100m"
+        - option "USTECm"
+        - option "VIPSm"
+        - option "VRTXm"
+        - option "VZm"
+        - option "Vm"
+        - option "WFCm"
+        - option "WMTm"
+        - option "XAGAUDm"
+        - option "XAGEURm"
+        - option "XAGGBPm"
+        - option "XAGJPYm"
+        - option "XAGUSDm"
+        - option "XALUSDm"
+        - option "XCUUSDm"
+        - option "XNGUSDm"
+        - option "XNIUSDm"
+        - option "XOMm"
+        - option "XPBUSDm"
+        - option "XPDUSDm"
+        - option "XPEVm"
+        - option "XPTUSDm"
+        - option "XRPUSDm"
+        - option "XTZUSDm"
+        - option "XZNUSDm"
+        - option "YUMCm"
+        - option "ZARJPYm"
+        - option "ZTOm"
+      - generic [ref=f3e14]:
+        - generic [ref=f3e15]: "LAST:"
+        - generic [ref=f3e16]: "3566.76"
+    - generic [ref=f3e17]:
+      - button "MN" [ref=f3e18] [cursor=pointer]
+      - button "W1" [ref=f3e19] [cursor=pointer]
+      - button "D1" [ref=f3e20] [cursor=pointer]
+      - button "4H" [ref=f3e21] [cursor=pointer]
+      - button "1H" [ref=f3e22] [cursor=pointer]
+      - button "More ▾" [ref=f3e24] [cursor=pointer]
+    - generic [ref=f3e25]:
+      - generic [ref=f3e26]:
+        - generic [ref=f3e27]: "MODE:"
+        - generic [ref=f3e28]: live
+      - generic [ref=f3e29]:
+        - generic [ref=f3e30]: "STATUS:"
+        - generic [ref=f3e31]: armed
+    - generic [ref=f3e32]:
+      - button "Refresh chart data" [ref=f3e33] [cursor=pointer]
+      - button "Lock drawings (show across all timeframes)" [ref=f3e39] [cursor=pointer]
+      - button "Clear all agent drawings" [ref=f3e43] [cursor=pointer]
+      - generic "Live data for XAUUSDm D1" [ref=f3e118]: MT5 LIVE
+  - main [ref=f3e50]:
+    - complementary [ref=f3e51]:
+      - generic [ref=f3e52]:
+        - heading "Agent Chat" [level=3] [ref=f3e53]
+        - generic [ref=f3e57]: idle
+      - generic [ref=f3e58]:
+        - generic [ref=f3e59]: AGENT DRAWING TOOLS
+        - generic [ref=f3e60]:
+          - generic [ref=f3e61] [cursor=pointer]: Draw Line
+          - generic [ref=f3e64] [cursor=pointer]: Draw Box
+          - generic [ref=f3e67] [cursor=pointer]: Remove Drawing
+          - generic [ref=f3e70] [cursor=pointer]: Clear Drawings
+        - generic [ref=f3e73]: Controls which drawing tools the agent may use. Toggles persist and apply next turn.
+      - generic [ref=f3e74]:
+        - generic [ref=f3e107]:
+          - generic [ref=f3e108]: 05:49 PM
+          - generic [ref=f3e109]: "Using the current XAUUSDm D1 chart, first call clear_drawings to remove all existing agent drawings. Then inspect the current candles and draw at least five distinct current key levels, covering all five types: S support, R resistance, OCL, FVG, and QM/QML. Use the exact source candle/index and OHLC anchors or zone boundaries from the chart, with each drawing starting at its defining candle. Use short labels only (S, R, OCL, FVG, QM), and explain the source candle and exact price/range briefly in chat. Follow the strategy knowledge notes and your supported detector definitions; if any type cannot be identified unambiguously from the available chart evidence, say which type and why rather than inventing a level. Do not place trades."
+        - generic [ref=f3e110]:
+          - generic [ref=f3e111]: 05:49 PM
+          - generic [ref=f3e112]:
+            - generic [ref=f3e113]: undefined
+            - generic [ref=f3e114]: undefined
+            - generic [ref=f3e115]: "✓ clear_drawings — {'removed': 2}"
+            - generic [ref=f3e116]: undefined
+            - generic [ref=f3e119]: undefined
+            - generic [ref=f3e120]: "✓ set_view — {'symbol': 'XAUUSDm', 'timeframe': 'D1', 'chart_type': 'candles', 'families': [], 'status_filter': 'default', 'bars': 120, 'offset': 0, 'layout': 'single', 'pan"
+            - generic [ref=f3e121]:
+              - img "Live chart after agent set_view" [ref=f3e122]
+              - generic [ref=f3e123]: Live chart after set view
+            - generic [ref=f3e124]: undefined
+            - generic [ref=f3e125]: undefined
+            - generic [ref=f3e126]: "✗ candle_lookup — invalid_count: candle_lookup count must be between 1 and 20"
+            - generic [ref=f3e127]: undefined
+            - generic [ref=f3e128]: undefined
+            - generic [ref=f3e129]: "✓ candle_lookup — {'symbol': 'XAUUSDm', 'timeframe': 'D1', 'price_basis': 'live', 'candles': [{'time': 1793750400, 'open': 3938.366, 'high': 4071.529, 'low': 3919.701, 'close': 4"
+            - generic [ref=f3e130]: "✓ chart_control — {'cursor': {'index': 35, 'time': 1792108800, 'price': 3926.8315498455136, 'x': 737, 'y': 418}, 'coordinate_map': {'schema': 'chart-coordinate-map-v1', 'view_id'"
+            - generic [ref=f3e131]:
+              - img "Live chart after agent observe" [ref=f3e132]
+              - generic [ref=f3e133]: Live chart after observe
+          - generic [ref=f3e134]: (no response)
+        - generic [ref=f3e135]:
+          - generic [ref=f3e136]: 05:52 PM
+          - generic [ref=f3e137]: "Continue the XAUUSDm D1 chart task; clear_drawings already succeeded. Identify current/recent `sr`, `ocl`, `fvg`, and `qm` levels with the level lookup tools. Draw at least five distinct items: S, R, OCL, FVG, and QM. Use exact detector prices/boundaries and candle indexes; make FVG a box and the single-price levels thin lines. Observe the live chart first and use its latest view_id. Use short labels only and report the source index and exact price/range. No trades. If one family has no valid match, say which; do not fabricate it."
+        - generic [ref=f3e138]:
+          - generic [ref=f3e139]: 05:52 PM
+          - generic [ref=f3e140]:
+            - generic [ref=f3e141]: undefined
+            - generic [ref=f3e143]: undefined
+            - generic [ref=f3e144]: "✓ chart_control — {'cursor': {'index': 35, 'time': 1792108800, 'price': 3926.8315498455136, 'x': 737, 'y': 418}, 'coordinate_map': {'schema': 'chart-coordinate-map-v1', 'view_id'"
+            - generic [ref=f3e145]:
+              - img "Live chart after agent observe" [ref=f3e146]
+              - generic [ref=f3e147]: Live chart after observe
+            - generic [ref=f3e148]: undefined
+            - generic [ref=f3e149]: undefined
+            - generic [ref=f3e150]: "✓ level_lookup — {'query': {'family': 'sr', 'timeframe': 'D1'}, 'current_price': 0.0, 'atr': 0.0, 'price_basis': 'live', 'matches': []}"
+            - generic [ref=f3e151]: "✓ level_lookup — {'query': {'family': 'ocl', 'timeframe': 'D1'}, 'current_price': 0.0, 'atr': 0.0, 'price_basis': 'live', 'matches': []}"
+            - generic [ref=f3e152]: "✓ level_lookup — {'query': {'family': 'fvg', 'timeframe': 'D1'}, 'current_price': 0.0, 'atr': 0.0, 'price_basis': 'live', 'matches': []}"
+            - generic [ref=f3e153]: "✓ level_lookup — {'query': {'family': 'qm', 'timeframe': 'D1'}, 'current_price': 0.0, 'atr': 0.0, 'price_basis': 'live', 'matches': []}"
+            - generic [ref=f3e154]: undefined
+            - generic [ref=f3e155]: undefined
+            - generic [ref=f3e156]: "✓ level_lookup — {'query': {'family': 'sr', 'near_price': 3567.96, 'radius': 200}, 'current_price': 0.0, 'atr': 0.0, 'price_basis': 'live', 'matches': []}"
+            - generic [ref=f3e157]: "✓ level_lookup — {'query': {'family': 'ocl', 'near_price': 3567.96, 'radius': 200}, 'current_price': 0.0, 'atr': 0.0, 'price_basis': 'live', 'matches': []}"
+            - generic [ref=f3e158]: "✓ level_lookup — {'query': {'family': 'fvg', 'near_price': 3567.96, 'radius': 200}, 'current_price': 0.0, 'atr': 0.0, 'price_basis': 'live', 'matches': []}"
+            - generic [ref=f3e159]: "✓ level_lookup — {'query': {'family': 'qm', 'near_price': 3567.96, 'radius': 200}, 'current_price': 0.0, 'atr': 0.0, 'price_basis': 'live', 'matches': []}"
+            - generic [ref=f3e160]: undefined
+            - generic [ref=f3e161]: undefined
+            - generic [ref=f3e162]: "✓ candle_lookup — {'symbol': 'XAUUSDm', 'timeframe': 'D1', 'price_basis': 'live', 'candles': [{'time': 1793750400, 'open': 3938.366, 'high': 4071.529, 'low': 3919.701, 'close': 4"
+          - generic [ref=f3e163]: (no response)
+      - generic [ref=f3e76]:
+        - textbox "Ask the agent to draw on the chart…" [active] [ref=f3e77]
+        - button "Send" [ref=f3e78] [cursor=pointer]
+    - generic [ref=f3e79]:
+      - table [ref=f3e84]:
+        - row [ref=f3e85]:
+          - cell
+          - cell [ref=f3e86]
+          - cell [ref=f3e90]
+        - row [ref=f3e94]:
+          - cell
+          - cell [ref=f3e95]
+          - cell [ref=f3e99]
+      - generic [ref=f3e102]:
+        - generic [ref=f3e103]: XAUUSDm • D1
+        - generic [ref=f3e104]: "Drawings: 0 (agent-only)"

@@ -345,12 +345,33 @@ def frozen_server(loader: FrozenLoader) -> Iterator[Any]:
 
 
 def build_feed(loader: FrozenLoader):
-    """A :class:`agentic.feed.Feed` bound to a frozen loader, inside a ``with``."""
-    from agentic.feed import Feed
+    """A feed over the patched server, marked as a settled historical window.
+
+    The live endpoint labels offset-zero snapshots ``price_basis=live`` because
+    MT5's newest bar may still be forming. A ``FrozenLoader`` removes every bar
+    that had not closed at ``as_of``; retaining that live label caused the
+    renderer and prompt to discard the newest *closed* bar during historical
+    replays.
+    """
+    from collections.abc import Mapping
+
+    from agentic.feed import Feed, default_candles_provider, default_provider
+
+    live_levels = default_provider()
+    live_candles = default_candles_provider()
+
+    def levels_provider(**kwargs):
+        payload = live_levels(**kwargs)
+        if isinstance(payload, Mapping):
+            return {**payload, "price_basis": "window_end"}
+        return payload
+
+    def candles_provider(**kwargs):
+        return live_candles(**kwargs)
 
     # Feed's default providers import server.get_indicators/get_candles lazily at
     # call time, so patching get_loader before the first call is enough.
-    return Feed()
+    return Feed(provider=levels_provider, candles_provider=candles_provider)
 
 
 @dataclass
