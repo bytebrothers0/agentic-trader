@@ -24,6 +24,9 @@ ALLOWED_OPERATIONS = frozenset({
     "preview_draw_line", "preview_draw_box", "clear_preview", "set_view",
     "set_drawing_lock",
 })
+VIEW_CHANGING_OPERATIONS = frozenset({
+    "zoom_at_point", "fit_region", "reset_view", "set_view",
+})
 
 
 class ChartActionError(RuntimeError):
@@ -35,6 +38,7 @@ class _Pending:
     action_id: str
     turn_id: str
     view_id: str
+    operation: str
     scope_id: str
     completed: threading.Event = field(default_factory=threading.Event)
     response: Optional[Dict[str, Any]] = None
@@ -101,7 +105,7 @@ class ChartActionBroker:
             raise ChartActionError(str(exc)) from exc
 
         wait_s = min(MAX_ACTION_WAIT_S, max(0.1, float(timeout)))
-        pending = _Pending(uuid.uuid4().hex, turn_id, view_id, str(scope_id or ""))
+        pending = _Pending(uuid.uuid4().hex, turn_id, view_id, operation, str(scope_id or ""))
         with self._lock:
             if pending.scope_id in self._closed_scopes:
                 raise ChartActionError("chat chart-control scope is closed")
@@ -144,9 +148,16 @@ class ChartActionBroker:
             if str(response.get("source_view_id") or "") != pending.view_id:
                 raise ChartActionError("chart response source_view_id does not match")
             new_view_id = str(response.get("view_id") or "").strip()
-            if not new_view_id or len(new_view_id) > 128 or new_view_id == pending.view_id:
-                raise ChartActionError("chart response needs a valid new view_id")
+            if not new_view_id or len(new_view_id) > 128:
+                raise ChartActionError("chart response needs a valid view_id")
             ok = response.get("ok") is True
+            if pending.operation in VIEW_CHANGING_OPERATIONS:
+                if new_view_id == pending.view_id:
+                    raise ChartActionError("chart view change needs a new view_id")
+            elif new_view_id != pending.view_id and (
+                ok or "stale chart view" not in str(response.get("error") or "").lower()
+            ):
+                raise ChartActionError("non-view chart action must preserve view_id")
             result = response.get("result") or {}
             if not isinstance(result, dict):
                 raise ChartActionError("chart response result must be an object")

@@ -229,7 +229,9 @@ document.addEventListener("DOMContentLoaded", () => {
         visible: !isAgenticPage,
         width: 1,
         style: 3,
-        labelVisible: !isAgenticPage,
+        // Keep the native axis badge visible on the agentic chart while its
+        // crosshair strokes are drawn by the clipped HTML overlay below.
+        labelVisible: true,
         labelBackgroundColor: isAgenticPage ? "#000000" : "#00e5ff",
       },
       horzLine: {
@@ -237,7 +239,7 @@ document.addEventListener("DOMContentLoaded", () => {
         visible: !isAgenticPage,
         width: 1,
         style: 3,
-        labelVisible: !isAgenticPage,
+        labelVisible: true,
         labelBackgroundColor: isAgenticPage ? "#000000" : "#00e5ff",
       },
     },
@@ -354,6 +356,22 @@ document.addEventListener("DOMContentLoaded", () => {
       }
     }
     return turns;
+  }
+
+  // dot_index is local to the visible line-chart viewport: zero is the
+  // newest visible turning point, increasing toward older points.
+  function visibleLineTurns(visibleIndexMin, visibleIndexMax) {
+    return confirmedLineTurns()
+      .filter(point => point.index >= visibleIndexMin && point.index <= visibleIndexMax)
+      .sort((a, b) => a.index - b.index)
+      .map((point, dot_index) => ({
+        dot_index,
+        candle_index: point.index,
+        price: point.price,
+        close: point.price,
+        time: point.time,
+        turn_type: point.kind,
+      }));
   }
 
   // =========================================================================
@@ -699,10 +717,11 @@ document.addEventListener("DOMContentLoaded", () => {
         })),
         ...(state.chartType === "line" ? {
           line_chart: {
-            turning_point_rule: "confirmed three-candle close pivot; each dot is at that candle's close and keeps its normal newest-first index",
-            turning_points: confirmedLineTurns().filter(point =>
-              point.index >= visibleIndexMin && point.index <= visibleIndexMax
-            ),
+            turning_point_rule: "confirmed three-candle close pivot; dot_index 0 is the newest visible dot, larger dot_index values are older; candle_index is the normal candle index; close is exact",
+            view_id: viewId,
+            dot_index_basis: "0 is the newest visible rendered turning-point dot; larger values are older; valid only for this view_id",
+            candle_index_basis: "0 is the newest loaded candle; larger values are older",
+            turning_points: visibleLineTurns(visibleIndexMin, visibleIndexMax),
           },
         } : {}),
       };
@@ -767,14 +786,43 @@ document.addEventListener("DOMContentLoaded", () => {
       });
     }
     const resolveDataAnchor = point => {
-      const index = Number(point && point.index);
+      let index, price, dotIndex = null;
+      if (point && point.dot_index != null) {
+        if (Object.keys(point).some(key => key !== "dot_index")) {
+          throw new Error("a dot anchor must contain dot_index only");
+        }
+        if (state.chartType !== "line") throw new Error("dot_index anchors require line-chart mode");
+        const range = chart.timeScale().getVisibleLogicalRange();
+        const candles = state.candles || [];
+        const first = candles.length
+          ? Math.max(0, Math.min(candles.length - 1, Math.ceil(range ? range.from : 0))) : 0;
+        const last = candles.length
+          ? Math.max(0, Math.min(candles.length - 1, Math.floor(range ? range.to : candles.length - 1))) : -1;
+        const visible = visibleLineTurns(candles.length - 1 - last, candles.length - 1 - first);
+        dotIndex = Number(point.dot_index);
+        if (!Number.isInteger(dotIndex) || dotIndex < 0) throw new Error("dot_index must be a nonnegative visible line-chart dot index");
+        const turn = visible.find(item => item.dot_index === dotIndex);
+        if (!turn) throw new Error("dot_index is not in the current visible line-chart map; observe the latest chart first");
+        index = turn.candle_index;
+        price = turn.price;
+      } else {
+        if (!point || Object.keys(point).some(key => !["index", "candle_index", "price", "field"].includes(key))) {
+          throw new Error("a candle anchor needs candle_index and price, or an index for cursor navigation");
+        }
+        if (point.candle_index != null) {
+          if (state.chartType === "line") throw new Error("use dot_index for line-chart drawing anchors");
+          index = Number(point.candle_index);
+        } else {
+          index = Number(point.index);
+        }
+      }
       if (!Number.isInteger(index) || index < 0 || index >= state.candles.length) {
         throw new Error("anchor needs a valid index from the current coordinate_map");
       }
       const candle = state.candles[state.candles.length - 1 - index];
       const field = String(point && point.field || "").toUpperCase();
       const fieldKey = { O: "open", H: "high", L: "low", C: "close" }[field];
-      const price = fieldKey ? Number(candle[fieldKey]) : Number(point && point.price);
+      if (price == null) price = fieldKey ? Number(candle[fieldKey]) : Number(point && point.price);
       if (!Number.isFinite(price)) {
         throw new Error(fieldKey ? `candle ${index} has no finite ${field} value` : "anchor needs a finite exact price");
       }
@@ -783,7 +831,13 @@ document.addEventListener("DOMContentLoaded", () => {
       if (x == null || y == null || x < 0 || x >= chart.timeScale().width() || y < 0 || y >= chartPlotHeight()) {
         throw new Error("anchor is outside the visible chart; inspect the latest coordinate_map");
       }
-      return { pixel: { x, y }, data: { index, time: candle.time, price } };
+      return {
+        pixel: { x, y },
+        data: {
+          index, candle_index: index, time: candle.time, price,
+          ...(dotIndex == null ? {} : { dot_index: dotIndex, close: price }),
+        },
+      };
     };
     const animateCrosshair = async (a, b, drawingType = "") => {
       const start = { x: Number(a.x), y: Number(a.y) };
@@ -930,12 +984,20 @@ document.addEventListener("DOMContentLoaded", () => {
     window.__agentChartViewId = () => agentChartViewId;
     window.__agentExecuteChartAction = async (event) => {
       const oldViewId = agentChartViewId;
-      const newViewId = nextViewId();
       const operation = String(event.operation || "");
+      let newViewId = oldViewId;
       let result = {};
       let streamingShape = null;
       try {
-        if (event.view_id !== oldViewId) throw new Error("stale chart view; use the latest screenshot and view_id");
+        if (event.view_id !== oldViewId) {
+          result.coordinate_map = coordinateMap(oldViewId);
+          result.scale = result.coordinate_map.scale;
+          result.screenshot_base64 = await chartScreenshot();
+          return { ok: false, error: "stale chart view; use this current screenshot and view_id", result, view_id: oldViewId };
+        }
+        if (["zoom_at_point", "fit_region", "reset_view", "set_view"].includes(operation)) {
+          newViewId = nextViewId();
+        }
         const payload = event.payload || {}, path = payload.path || [];
         if (operation === "move_to") {
           const anchor = resolveDataAnchor(payload);

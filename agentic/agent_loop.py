@@ -81,13 +81,8 @@ MAX_TOOL_ROUNDS = 7
 # --------------------------------------------------------------------------- #
 # Chat-turn leash (AgentLoop.chat_turn)
 # --------------------------------------------------------------------------- #
-# A chat question must answer in seconds. The autonomous watcher's settings
-# (config.settings AGENT_MAX_TOOL_ROUNDS, shipped at 400 for the staged MNSR
-# workflow) would let a chatty model grind through minutes of tool rounds per
-# message; the chat turn caps its own leash below, regardless of those settings.
-CHAT_MAX_TOOL_ROUNDS = 8       # allow chart observe/preview/confirm workflows to finish
-CHAT_MAX_TOOL_CALLS = 10       # executed tool calls per chat turn
-CHAT_MAX_RENDERS = 2           # chart renders per chat turn
+# A live service injects the same configured leash for chat and autonomous
+# analysis; standalone AgentLoop instances use default_leash() for both.
 
 
 def default_leash() -> Dict[str, int]:
@@ -631,9 +626,9 @@ def _workflow_tools(registry: ToolRegistry, required: str) -> List[Dict[str, Any
         entry_tf = "M15"
         schema = by_name["candle_lookup"]["parameters"]
         schema["properties"]["timeframe"]["enum"] = [entry_tf]
-        schema["properties"]["from_index"]["enum"] = [0]
-        schema["properties"]["to_index"]["enum"] = [19]
-        schema["required"] = ["timeframe", "from_index", "to_index"]
+        schema["properties"]["from_candle_index"]["enum"] = [0]
+        schema["properties"]["to_candle_index"]["enum"] = [19]
+        schema["required"] = ["timeframe", "from_candle_index", "to_candle_index"]
     elif required == "add_pin":
         schema = by_name["add_pin"]["parameters"]
         schema["required"] = ["level_key", "timeframe", "reason"]
@@ -1153,6 +1148,7 @@ class AgentLoop:
         request: AgentRequest,
         *,
         resume_state: Optional[Dict[str, Any]] = None,
+        cancel_check: Optional[Callable[[], bool]] = None,
     ) -> _ToolPhase:
         """Step 4: call the model, execute its tools, feed results back, repeat.
 
@@ -1201,6 +1197,10 @@ class AgentLoop:
         # round index remains in telemetry/checkpoints so repeated resumes never
         # replay earlier calls, while each invocation still obeys the 400 cap.
         for round_index in range(start_round, start_round + rounds):
+            if cancel_check is not None and cancel_check():
+                return _ToolPhase(reply=reply, log=log, truncations=truncations,
+                                  tokens=tokens, cost=cost, renders=registry.renders_used(),
+                                  error="cancelled_by_user")
             if self._checkpoint is not None:
                 self._checkpoint({
                     "turn_id": request.turn_id,
@@ -1271,6 +1271,12 @@ class AgentLoop:
                     error=_failure_reason(exc),
                     recoverable=self._checkpoint is not None,
                 )
+            if cancel_check is not None and cancel_check():
+                tokens += sum(int(v or 0) for v in (reply.tokens or {}).values())
+                cost += float(reply.cost_usd or 0.0)
+                return _ToolPhase(reply=reply, log=log, truncations=truncations,
+                                  tokens=tokens, cost=cost, renders=registry.renders_used(),
+                                  error="cancelled_by_user")
             self._emit_activity(
                 "model_response",
                 turn_id=request.turn_id,
@@ -1343,7 +1349,7 @@ class AgentLoop:
                         fallback_call = ToolCall(
                             call_id=new_id("workflow_candles"),
                             name="candle_lookup",
-                            arguments={"timeframe": entry_tf, "from_index": 0, "to_index": 19},
+                            arguments={"timeframe": entry_tf, "from_candle_index": 0, "to_candle_index": 19},
                         )
                     elif required == "add_pin":
                         candidate = _workflow_pin_candidate(log)
@@ -1437,6 +1443,10 @@ class AgentLoop:
             made: List[ToolCall] = []
             completed_action = False
             for call in reply.tool_calls:
+                if cancel_check is not None and cancel_check():
+                    return _ToolPhase(reply=reply, log=log, truncations=truncations,
+                                      tokens=tokens, cost=cost, renders=registry.renders_used(),
+                                      error="cancelled_by_user")
                 if call.name == "level_lookup" and (
                     required_before_call == "level_lookup"
                     or required_before_call.startswith("entry_crt_lookup:")
@@ -1505,6 +1515,10 @@ class AgentLoop:
                     preview=preview[:1200],
                 )
                 results.append(result)
+                if cancel_check is not None and cancel_check():
+                    return _ToolPhase(reply=reply, log=log, truncations=truncations,
+                                      tokens=tokens, cost=cost, renders=registry.renders_used(),
+                                      error="cancelled_by_user")
                 # Emit drawing lifecycle events for the SSE panel / chart overlay.
                 if result.ok and call.name in (
                     "draw_line", "draw_box", "remove_drawing", "clear_drawings",
@@ -1953,6 +1967,7 @@ class AgentLoop:
         activity: Optional[Callable[[str, Dict[str, Any]], None]] = None,
         chart_action: Optional[Callable[[Dict[str, Any]], Dict[str, Any]]] = None,
         chart_view_id: str = "",
+        cancel_check: Optional[Callable[[], bool]] = None,
     ) -> ChatTurnResult:
         """A free-form chat turn: the human asks, the agent answers using tools.
 
@@ -2011,7 +2026,7 @@ class AgentLoop:
         try:
             return self._chat_turn_body(
                 message, instant=instant, chart_action=chart_action,
-                chart_view_id=chart_view_id,
+                chart_view_id=chart_view_id, cancel_check=cancel_check,
             )
         finally:
             self._chat_mode = False
@@ -2024,6 +2039,7 @@ class AgentLoop:
         self, message: str, *, instant: datetime,
         chart_action: Optional[Callable[[Dict[str, Any]], Dict[str, Any]]] = None,
         chart_view_id: str = "",
+        cancel_check: Optional[Callable[[], bool]] = None,
     ) -> ChatTurnResult:
         # Gate: request turns are always allowed.
         refusal = self._gate(Trigger.REQUEST.value, instant)
@@ -2041,33 +2057,25 @@ class AgentLoop:
             expired=expired,
         )
 
-        try:
-            render_bound = int(self._leash_of().get("renders", MAX_RENDERS_PER_TURN))
-        except (TypeError, ValueError):
-            render_bound = MAX_RENDERS_PER_TURN
-
-        # The chat turn carries its own tight leash. The autonomous watcher's
-        # settings (AGENT_MAX_TOOL_ROUNDS, shipped at 400) exist so a staged
-        # MNSR workflow can retry long-running perception work; a chat question
-        # must answer in seconds, not grind through hundreds of tool rounds at
-        # the model's pace. Bounded below the autonomous leash, but the same
-        # tools stay available.
+        # Use the exact same configured limits as autonomous analysis. Chat
+        # requests remain bounded by the shared leash, without a smaller
+        # per-chat ceiling.
         try:
             autonomous_leash = dict(self._leash_of())
         except Exception:  # noqa: BLE001 — a broken injected leash degrades to shipped caps
             autonomous_leash = dict(default_leash())
 
-        def _cap(key: str, shipped: int, limit: int) -> int:
+        def _cap(key: str, shipped: int) -> int:
             try:
                 value = int(autonomous_leash.get(key, shipped))
             except (TypeError, ValueError):
                 value = shipped
-            return max(1, min(value, limit))
+            return max(1, value)
 
         chat_leash = {
-            "tool_calls": _cap("tool_calls", MAX_TOOL_CALLS_PER_TURN, CHAT_MAX_TOOL_CALLS),
-            "rounds": _cap("rounds", MAX_TOOL_ROUNDS, CHAT_MAX_TOOL_ROUNDS),
-            "renders": _cap("renders", MAX_RENDERS_PER_TURN, CHAT_MAX_RENDERS),
+            "tool_calls": _cap("tool_calls", MAX_TOOL_CALLS_PER_TURN),
+            "rounds": _cap("rounds", MAX_TOOL_ROUNDS),
+            "renders": _cap("renders", MAX_RENDERS_PER_TURN),
         }
 
         chat_turn_id = new_id("chat")
@@ -2118,7 +2126,7 @@ class AgentLoop:
         original_leash = self._leash_of
         self._leash_of = lambda: chat_leash  # noqa: E731 — scoped swap, under the turn lock
         try:
-            phase = self._tool_phase(registry, request)
+            phase = self._tool_phase(registry, request, cancel_check=cancel_check)
         finally:
             self._leash_of = original_leash
 
@@ -2136,11 +2144,14 @@ class AgentLoop:
         if phase.error:
             # A failed model call. If earlier rounds succeeded they cost real
             # money; bill them as a partial turn rather than dropping the spend.
-            if not (phase.tokens or phase.cost):
+            if phase.error == "cancelled_by_user":
+                output = {"cancelled": True, "partial": bool(phase.log)}
+            elif not (phase.tokens or phase.cost):
                 return ChatTurnResult(
                     ok=False, reason=phase.error, response="",
                 )
-            output: Dict[str, Any] = {"error": phase.error, "partial": True}
+            else:
+                output = {"error": phase.error, "partial": True}
         else:
             output = dict(phase.reply.output or {})
             output["notes"] = registry.notes() + [
@@ -2151,7 +2162,10 @@ class AgentLoop:
                 output["apply_errors"] = apply_errors
 
         final = registry.last_result
-        response_text = phase.reply.text or ""
+        response_text = (
+            "Stopped by you." if phase.error == "cancelled_by_user"
+            else phase.reply.text or ""
+        )
 
         # A chat-mode model may still emit the playbook's structured JSON
         # despite the chat persona. If the reply is a JSON blob, unwrap the

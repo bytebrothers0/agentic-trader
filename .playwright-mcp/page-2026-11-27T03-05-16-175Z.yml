@@ -1,0 +1,68 @@
+- generic [ref=f1e1]:
+  - banner [ref=f1e2]:
+    - generic "Agentic Drawing Dashboard" [ref=f1e3]:
+      - generic [ref=f1e8]:
+        - generic [ref=f1e9]: AGENTIC DRAWING DASHBOARD
+        - generic [ref=f1e10]: Agent chat • chart annotations • XAUUSDm
+    - generic [ref=f1e11]:
+      - combobox [ref=f1e13] [cursor=pointer]:
+        - option "XAUUSDm (Gold)" [selected]
+      - generic [ref=f1e14]:
+        - generic [ref=f1e15]: "LAST:"
+        - generic [ref=f1e16]: "--.--"
+    - generic [ref=f1e17]:
+      - button "MN" [ref=f1e18] [cursor=pointer]
+      - button "W1" [ref=f1e19] [cursor=pointer]
+      - button "D1" [ref=f1e20] [cursor=pointer]
+      - button "4H" [ref=f1e21] [cursor=pointer]
+      - button "1H" [ref=f1e22] [cursor=pointer]
+      - button "More ▾" [ref=f1e24] [cursor=pointer]
+    - group "Chart style" [ref=f1e25]:
+      - button "Candles" [pressed] [ref=f1e26] [cursor=pointer]
+      - button "Line" [ref=f1e31] [cursor=pointer]
+    - generic [ref=f1e35]:
+      - generic [ref=f1e36]:
+        - generic [ref=f1e37]: "MODE:"
+        - generic [ref=f1e38]: live
+      - generic [ref=f1e39]:
+        - generic [ref=f1e40]: "STATUS:"
+        - generic [ref=f1e41]: armed
+    - generic [ref=f1e42]:
+      - button "Refresh chart data" [ref=f1e43] [cursor=pointer]
+      - button "Unlock all drawings (show only on their timeframe unless individually locked)" [ref=f1e49] [cursor=pointer]
+      - button "Clear all agent drawings" [ref=f1e53] [cursor=pointer]
+      - generic [ref=f1e57]: LIVE
+  - main [ref=f1e60]:
+    - complementary [ref=f1e61]:
+      - generic [ref=f1e62]:
+        - heading "Agent Chat" [level=3] [ref=f1e63]
+        - generic [ref=f1e67]:
+          - button "Clear" [ref=f1e68] [cursor=pointer]
+          - generic [ref=f1e69]: idle
+      - generic [ref=f1e70]:
+        - generic [ref=f1e71]: AGENT DRAWING TOOLS
+        - generic [ref=f1e72]: Controls which drawing tools the agent may use. Toggles persist and apply next turn.
+      - generic [ref=f1e73]:
+        - generic [ref=f1e74]:
+          - generic [ref=f1e75]: 02:42 AM
+          - generic [ref=f1e76]: great, you are on a test run , you are to simply mark and qm level, it doesnt matter the timeframe you ding it on, so far ias its a qm and valid
+        - generic [ref=f1e77]:
+          - generic [ref=f1e78]: 02:42 AM
+          - generic [ref=f1e79]: I'll examine the chart structure to find a valid QM (Quasimodo) level — a support/resistance level broken twice. Let me pull more candle data to trace the price action around key levels.
+          - generic [ref=f1e80]: Evidence · 2 tool calls · 0 renders · chart_control
+      - generic [ref=f1e82]:
+        - textbox "Ask the agent to draw on the chart…" [active] [ref=f1e83]
+        - button "Send" [ref=f1e84] [cursor=pointer]
+    - generic [ref=f1e85]:
+      - table [ref=f1e90]:
+        - row [ref=f1e91]:
+          - cell
+          - cell [ref=f1e92]
+          - cell [ref=f1e96]
+        - row [ref=f1e100]:
+          - cell
+          - cell [ref=f1e101]
+          - cell [ref=f1e105]
+      - generic [ref=f1e108]:
+        - generic [ref=f1e109]: XAUUSDm • D1
+        - generic [ref=f1e110]: "Drawings: 1 (agent-only)"

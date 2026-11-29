@@ -57,17 +57,8 @@ DEFAULT_MODEL = "gpt-4o-mini"
 #: They exist for leash accounting, not invoicing — verify against the provider
 #: before trusting a spend cap to be exact.
 #:
-#: ``qwen/qwen3.8-27b`` is the model the agentic layer inherits from the shared
-#: ``/api/ai`` provider (Groq) by default; its published Groq price is $0.80/$4.00
-#: per 1M tokens.
-#:
-#: The free models of the **local** OpenAI-compatible endpoint
-#: (``LLM_PROVIDER=local``) — e.g. ``glm-5.3-flash-free`` or
-#: ``deepseek-v4.1-flash-free`` — cost nothing, so they are zero-priced
-#: deliberately. These are the *known* free models; the "an unknown model is never
-#: free" rule below is unchanged, so if the endpoint is ever pointed at a paid
-#: model, add it here (or remove these lines): a wrong free entry under-counts
-#: spend, the one direction the leash must not fail in.
+#: The current model comes from OPENAI_COMPATIBLE_MODEL_ID. Add known prices here
+#: when the selected gateway model is paid; unknown models use the non-zero fallback.
 PRICES: Dict[str, Tuple[float, float]] = {
     "gpt-4o-mini": (0.15, 0.60),
     "gpt-4o": (2.50, 10.00),

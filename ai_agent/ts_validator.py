@@ -79,11 +79,12 @@ def build_ts_snapshot(candles: List[Dict[str, Any]], signal: Dict[str, Any]) -> 
 
 
 def _creds():
-    if cfg.LLM_PROVIDER == "groq" or (cfg.GROQ_API_KEY and not cfg.XAI_API_KEY):
-        return cfg.GROQ_API_KEY, cfg.GROQ_BASE_URL, cfg.GROQ_MODEL, "groq"
-    if cfg.LLM_PROVIDER == "xai" or cfg.XAI_API_KEY:
-        return cfg.XAI_API_KEY, cfg.XAI_BASE_URL, cfg.GROK_MODEL, "xai"
-    return cfg.GROQ_API_KEY, cfg.GROQ_BASE_URL, cfg.GROQ_MODEL, "groq"
+    return (
+        cfg.OPENAI_COMPATIBLE_API_KEY,
+        cfg.OPENAI_COMPATIBLE_BASE_URL,
+        cfg.OPENAI_COMPATIBLE_MODEL_ID,
+        "openai_compatible",
+    )
 
 
 def _mock_verdict(snapshot: Dict[str, Any]) -> Dict[str, Any]:

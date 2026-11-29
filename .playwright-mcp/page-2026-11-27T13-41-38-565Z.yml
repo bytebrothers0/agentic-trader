@@ -1,0 +1,61 @@
+- generic [active] [ref=f10e1]:
+  - banner [ref=f10e2]:
+    - generic "Agentic Drawing Dashboard" [ref=f10e3]:
+      - generic [ref=f10e8]:
+        - generic [ref=f10e9]: AGENTIC DRAWING DASHBOARD
+        - generic [ref=f10e10]: Agent chat • chart annotations • XAUUSDm
+    - generic [ref=f10e11]:
+      - combobox [ref=f10e13] [cursor=pointer]:
+        - option "XAUUSDm (Gold)" [selected]
+      - generic [ref=f10e14]:
+        - generic [ref=f10e15]: "LAST:"
+        - generic [ref=f10e16]: "--.--"
+    - generic [ref=f10e17]:
+      - button "MN" [ref=f10e18] [cursor=pointer]
+      - button "W1" [ref=f10e19] [cursor=pointer]
+      - button "D1" [ref=f10e20] [cursor=pointer]
+      - button "4H" [ref=f10e21] [cursor=pointer]
+      - button "1H" [ref=f10e22] [cursor=pointer]
+      - button "More ▾" [ref=f10e24] [cursor=pointer]
+    - group "Chart style" [ref=f10e25]:
+      - button "Candles" [pressed] [ref=f10e26] [cursor=pointer]
+      - button "Line" [ref=f10e31] [cursor=pointer]
+    - generic [ref=f10e35]:
+      - generic [ref=f10e36]:
+        - generic [ref=f10e37]: "MODE:"
+        - generic [ref=f10e38]: —
+      - generic [ref=f10e39]:
+        - generic [ref=f10e40]: "STATUS:"
+        - generic [ref=f10e41]: —
+    - generic [ref=f10e42]:
+      - button "Refresh chart data" [ref=f10e43] [cursor=pointer]
+      - button "Lock drawings (show across all timeframes)" [ref=f10e49] [cursor=pointer]
+      - button "Clear all agent drawings" [ref=f10e53] [cursor=pointer]
+      - generic [ref=f10e57]: LIVE
+  - main [ref=f10e60]:
+    - complementary [ref=f10e61]:
+      - generic [ref=f10e62]:
+        - heading "Agent Chat" [level=3] [ref=f10e63]
+        - generic [ref=f10e67]:
+          - button "Clear" [ref=f10e68] [cursor=pointer]
+          - generic [ref=f10e69]: connecting…
+      - generic [ref=f10e70]:
+        - generic [ref=f10e71]: AGENT DRAWING TOOLS
+        - generic [ref=f10e72]: Controls which drawing tools the agent may use. Toggles persist and apply next turn.
+      - generic [ref=f10e73]: Say something to the agent. It can draw labeled lines and boxes on the chart, look up levels, and propose trades.
+      - generic [ref=f10e75]:
+        - textbox "Ask the agent to draw on the chart…" [ref=f10e76]
+        - button "Send" [disabled] [ref=f10e77]
+    - generic [ref=f10e78]:
+      - table [ref=f10e83]:
+        - row [ref=f10e84]:
+          - cell
+          - cell [ref=f10e85]
+          - cell [ref=f10e89]
+        - row [ref=f10e93]:
+          - cell
+          - cell [ref=f10e94]
+          - cell [ref=f10e98]
+      - generic [ref=f10e101]:
+        - generic [ref=f10e102]: XAUUSDm • D1
+        - generic [ref=f10e103]: "Drawings: 0 (agent-only)"

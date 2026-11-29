@@ -129,8 +129,8 @@ def _resolve_agent_connection(
     In **mock** mode this is a passthrough: the three placeholders are returned
     unchanged and the shared provider is never imported or consulted. In **live**
     mode each *empty* setting inherits its value from ``resolver()`` (by default
-    ``ai_agent.config.resolve_provider`` — the ``LLM_PROVIDER`` selection the
-    ``/api/ai`` routes already use), while each *non-empty* setting pins just that
+    ``ai_agent.config.resolve_provider`` — the single shared OpenAI-compatible
+    gateway the ``/api/ai`` routes already use), while each *non-empty* setting pins just that
     field, independently of the others.
 
     A resolution failure is a hard error in live mode. The old best-effort
@@ -139,7 +139,7 @@ def _resolve_agent_connection(
     real cause; raising a clear ``RuntimeError`` here names it instead.
 
     A blank ``api_key_env`` after the merge is **valid** — it means a keyless
-    endpoint (``LLM_PROVIDER=local`` with a blank ``LOCAL_API_KEY_ENV`` resolves to
+    endpoint (a blank ``OPENAI_COMPATIBLE_API_KEY`` resolves to
     ``key_env=""``), so only ``model`` and ``api_base`` are required to be
     non-empty. A non-blank value is equally valid: it names the env var whose value
     the transport sends as ``Authorization: Bearer``.
@@ -154,7 +154,7 @@ def _resolve_agent_connection(
         provider, base, mdl, key_env = resolve()
     except Exception as exc:  # noqa: BLE001 — re-raised with the real cause
         raise RuntimeError(
-            "agent live mode could not resolve the shared LLM provider "
+            "agent live mode could not resolve the shared OpenAI-compatible gateway "
             f"(ai_agent.config.resolve_provider): {type(exc).__name__}: {exc}"
         ) from exc
     model = model or mdl
@@ -162,7 +162,7 @@ def _resolve_agent_connection(
     api_key_env = api_key_env or key_env
     # ``model`` and ``api_base`` are always required; ``api_key_env`` may stay
     # blank, which means a **keyless** endpoint (``resolve_provider`` returns
-    # ``""`` for a keyless ``LLM_PROVIDER=local``, and the transport then sends no
+    # ``""`` for a keyless gateway, and the transport then sends no
     # ``Authorization`` header), or name a set variable for a keyed endpoint. A
     # blank key variable is therefore a valid configuration, not an incomplete one.
     missing = [
@@ -177,7 +177,7 @@ def _resolve_agent_connection(
         raise RuntimeError(
             "agent live mode has an incomplete connection after provider "
             f"resolution: {', '.join(missing)} empty (pin it, or fix the shared "
-            "LLM_PROVIDER configuration)"
+            "OPENAI_COMPATIBLE_* configuration)"
         )
     return provider, model, api_base, api_key_env
 
@@ -189,8 +189,8 @@ def get_agent_service() -> AgentService:
     a service (which would spawn two watchdog threads over two stores).
 
     In **live** mode the connection settings default to empty strings, which mean
-    "inherit the shared provider" — the same ``LLM_PROVIDER`` selection the
-    ``/api/ai`` routes already use (Groq/xAI from the local ``.env``), so the agent
+    "inherit the shared provider" — the single shared OpenAI-compatible gateway the
+    ``/api/ai`` routes already use from the local ``.env``, so the agent
     needs no secret of its own. The provider is resolved lazily by
     :func:`_resolve_agent_connection`, which imports ``ai_agent.config`` inside
     that call: ``server`` imports ``ai_agent.api`` (and so ``ai_agent.config``) at
@@ -1258,7 +1258,7 @@ def agent_resume_run():
 
 
 @app.post("/api/agent/chat")
-def agent_chat(message: str = Query(""), chart_view_id: str = Query("")):
+def agent_chat(message: str = Query(""), chart_view_id: str = Query(""), chat_scope_id: str = Query("")):
     """A free-form chat turn, streamed as Server-Sent Events.
 
     The body is a live progress stream — ``start``, then the loop's
@@ -1274,7 +1274,9 @@ def agent_chat(message: str = Query(""), chart_view_id: str = Query("")):
 
     def sse():
         yield ": chat stream open\n\n"
-        for event, data in service.chat_stream(message, chart_view_id=chart_view_id):
+        for event, data in service.chat_stream(
+            message, chart_view_id=chart_view_id, scope_id=chat_scope_id,
+        ):
             payload = json.dumps(data, ensure_ascii=False, default=str)
             yield f"event: {event}\ndata: {payload}\n\n"
         yield ": chat stream closed\n\n"
@@ -1288,6 +1290,17 @@ def agent_chat(message: str = Query(""), chart_view_id: str = Query("")):
             "X-Accel-Buffering": "no",
         },
     )
+
+
+@app.post("/api/agent/chat/stop")
+def agent_chat_stop(chat_scope_id: str = Query("")):
+    """Cooperatively stop one active dashboard chat turn."""
+    service = get_agent_service()
+    if not chat_scope_id:
+        raise HTTPException(status_code=400, detail="chat_scope_id is required")
+    if not service.cancel_chat(chat_scope_id):
+        raise HTTPException(status_code=404, detail="chat turn is no longer active")
+    return {"ok": True, "stopping": True}
 
 
 @app.post("/api/agent/chart/action/{action_id}")

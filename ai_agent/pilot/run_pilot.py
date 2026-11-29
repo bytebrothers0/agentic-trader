@@ -133,11 +133,9 @@ def phase_build():
 def llm_call(system, user_obj):
     from ai_agent import config as cfg
     from ai_agent.grok_client import ask_llm
-    if cfg.LLM_PROVIDER == "xai":
-        key, base, model = cfg.XAI_API_KEY, cfg.XAI_BASE_URL, cfg.GROK_MODEL
-    else:
-        key, base, model = (cfg.GROQ_API_KEY, cfg.GROQ_BASE_URL,
-                            cfg.GROQ_MODEL)
+    key = cfg.OPENAI_COMPATIBLE_API_KEY
+    base = cfg.OPENAI_COMPATIBLE_BASE_URL
+    model = cfg.OPENAI_COMPATIBLE_MODEL_ID
     import requests
     payload = {
         "model": model,

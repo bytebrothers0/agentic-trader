@@ -1,0 +1,66 @@
+- generic [active] [ref=e1]:
+  - banner [ref=e2]:
+    - generic "Agentic Drawing Dashboard" [ref=e3]:
+      - generic [ref=e8]:
+        - generic [ref=e9]: AGENTIC DRAWING DASHBOARD
+        - generic [ref=e10]: Agent chat • chart annotations • XAUUSDm
+    - generic [ref=e11]:
+      - combobox [ref=e13] [cursor=pointer]:
+        - option "XAUUSDm (Gold)" [selected]
+      - generic [ref=e14]:
+        - generic [ref=e15]: "LAST:"
+        - generic [ref=e16]: "--.--"
+    - generic [ref=e17]:
+      - button "MN" [ref=e18] [cursor=pointer]
+      - button "W1" [ref=e19] [cursor=pointer]
+      - button "D1" [ref=e20] [cursor=pointer]
+      - button "4H" [ref=e21] [cursor=pointer]
+      - button "1H" [ref=e22] [cursor=pointer]
+      - button "More ▾" [ref=e24] [cursor=pointer]
+    - group "Chart style" [ref=e25]:
+      - button "Candles" [pressed] [ref=e26] [cursor=pointer]
+      - button "Line" [ref=e31] [cursor=pointer]
+    - generic [ref=e35]:
+      - generic [ref=e36]:
+        - generic [ref=e37]: "MODE:"
+        - generic [ref=e38]: —
+      - generic [ref=e39]:
+        - generic [ref=e40]: "STATUS:"
+        - generic [ref=e41]: —
+    - generic [ref=e42]:
+      - button "Refresh chart data" [ref=e43] [cursor=pointer]
+      - button "Lock drawings (show across all timeframes)" [ref=e49] [cursor=pointer]
+      - button "Clear all agent drawings" [ref=e53] [cursor=pointer]
+      - generic [ref=e57]: LIVE
+  - main [ref=e60]:
+    - complementary [ref=e61]:
+      - generic [ref=e62]:
+        - heading "Agent Chat" [level=3] [ref=e63]
+        - generic [ref=e67]:
+          - button "Clear" [ref=e68] [cursor=pointer]
+          - generic [ref=e69]: connecting…
+      - generic [ref=e70]:
+        - generic [ref=e71]: AGENT DRAWING TOOLS
+        - generic [ref=e72]:
+          - generic [ref=e73] [cursor=pointer]: Draw Line
+          - generic [ref=e76] [cursor=pointer]: Draw Box
+          - generic [ref=e79] [cursor=pointer]: Remove Drawing
+          - generic [ref=e82] [cursor=pointer]: Clear Drawings
+        - generic [ref=e85]: Controls which drawing tools the agent may use. Toggles persist and apply next turn.
+      - generic [ref=e86]: Say something to the agent. It can draw labeled lines and boxes on the chart, look up levels, and propose trades.
+      - generic [ref=e88]:
+        - textbox "Ask the agent to draw on the chart…" [ref=e89]
+        - button "Send" [disabled] [ref=e90]
+    - generic [ref=e91]:
+      - table [ref=e96]:
+        - row [ref=e97]:
+          - cell
+          - cell [ref=e98]
+          - cell [ref=e102]
+        - row [ref=e106]:
+          - cell
+          - cell [ref=e107]
+          - cell [ref=e111]
+      - generic [ref=e114]:
+        - generic [ref=e115]: XAUUSDm • D1
+        - generic [ref=e116]: "Drawings: 0 (agent-only)"

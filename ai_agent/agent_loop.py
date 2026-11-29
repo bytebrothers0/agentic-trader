@@ -24,12 +24,13 @@ from ai_agent.journal import log_proposal
 
 
 def _llm_creds():
-    """Pick Groq by default (user key), fall back to xAI."""
-    if cfg.LLM_PROVIDER == "groq" or (cfg.GROQ_API_KEY and not cfg.XAI_API_KEY):
-        return cfg.GROQ_API_KEY, cfg.GROQ_BASE_URL, cfg.GROQ_MODEL, "groq"
-    if cfg.LLM_PROVIDER == "xai" or cfg.XAI_API_KEY:
-        return cfg.XAI_API_KEY, cfg.XAI_BASE_URL, cfg.GROK_MODEL, "xai"
-    return cfg.GROQ_API_KEY, cfg.GROQ_BASE_URL, cfg.GROQ_MODEL, "groq"
+    """Use the single shared OpenAI-compatible gateway configuration."""
+    return (
+        cfg.OPENAI_COMPATIBLE_API_KEY,
+        cfg.OPENAI_COMPATIBLE_BASE_URL,
+        cfg.OPENAI_COMPATIBLE_MODEL_ID,
+        "openai_compatible",
+    )
 
 
 def run_once(symbol: str | None = None, mock: bool = False) -> dict:

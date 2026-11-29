@@ -286,21 +286,13 @@ CRT_ATR_PERIOD = 14
 #
 # AGENT_MODE = "mock" runs the full loop against a scripted agent and spends
 # nothing; "live" calls a vision model over the OpenAI-compatible chat API.
-# The shipped default is **live**, targeting the shared LLM_PROVIDER — with the
-# local `.env` (LLM_PROVIDER=local) that is the keyless endpoint below, i.e. the
-# agent talks to a local model with no secret. Flip to "mock" for a zero-spend,
-# provider-free run.
+# The shipped default is **live**, targeting the shared OpenAI-compatible gateway
+# in `.env`. Flip to "mock" for a zero-spend, provider-free run.
 #
-# AGENT_MODEL / AGENT_API_BASE / AGENT_API_KEY_ENV default to "" — an **empty
-# string means "inherit the shared provider"**. In live mode the server resolves
-# the same provider the /api/ai routes already use (see ai_agent.config's
-# resolve_provider(): LLM_PROVIDER from .env — Groq/xAI for a key, or "local" for
-# the keyless localhost endpoint) and fills in that provider's base URL, model and
-# key-variable name. So the agent reuses the *already-integrated* base/model by
-# default and needs no new secret; for LLM_PROVIDER=local the inherited key name
-# is "" and the transport sends no Authorization header. A non-empty value pins an
-# explicit OpenAI-compatible endpoint and overrides just that field. (Mock mode
-# never resolves the provider — it must stay zero-dependency — and ignores these.)
+# AGENT_MODEL / AGENT_API_BASE / AGENT_API_KEY_ENV default to empty strings and
+# inherit OPENAI_COMPATIBLE_MODEL_ID / OPENAI_COMPATIBLE_BASE_URL /
+# OPENAI_COMPATIBLE_API_KEY. A non-empty value pins only that field. Mock mode
+# does not resolve the gateway and remains provider-free.
 #
 # AGENT_HTTP_USER_AGENT is sent on every live request. Do not remove it: urllib's
 # default "Python-urllib/3.x" is rejected at the edge by Cloudflare with HTTP 403
@@ -317,7 +309,7 @@ CRT_ATR_PERIOD = 14
 # reach its no-response retry threshold before the bounded transport backoff.
 AGENT_ENABLED = False          # autostart the watchdog+loop at server start
 AGENT_MODE = "live"            # "mock" (scripted agent, zero spend) | "live" (vision model)
-AGENT_MODEL = ""               # "" = inherit the LLM_PROVIDER model (e.g. qwen/qwen3.8-27b)
+AGENT_MODEL = ""               # "" = inherit OPENAI_COMPATIBLE_MODEL_ID
 AGENT_SYMBOL = "XAUUSDm"
 AGENT_TIMEFRAME = "M15"
 #: A *screenshot*: 180 candles is the default view and MAX_BARS (180) the hard
@@ -325,15 +317,15 @@ AGENT_TIMEFRAME = "M15"
 #: window beyond what the agent can actually parse.
 AGENT_BARS = 180
 AGENT_POLL_S = 15.0            # watchdog poll cadence
-AGENT_API_BASE = ""            # "" = inherit the LLM_PROVIDER base URL
-AGENT_API_KEY_ENV = ""         # "" = inherit the LLM_PROVIDER key env var name
+AGENT_API_BASE = ""            # "" = inherit OPENAI_COMPATIBLE_BASE_URL
+AGENT_API_KEY_ENV = ""         # "" = inherit OPENAI_COMPATIBLE_API_KEY
 AGENT_MAX_TOKENS = 65536        # per-call output cap; keep bounded separately from model context length
 AGENT_TEMPERATURE = 0.0
 #: The agent's leash, adjustable anytime. All are re-read from this module on
 #: every turn, so an edit (or a restart) applies to the NEXT turn without any
 #: other wiring — the loop never captures the value once.
 #:   AGENT_MAX_TOOL_CALLS      — executed tool calls allowed in one turn (default 400).
-#:   AGENT_MAX_TOOL_ROUNDS     — model round-trips allowed in one turn (default 400).
+#:   AGENT_MAX_TOOL_ROUNDS     — model round-trips allowed in one turn (default 100).
 #:   AGENT_MAX_RENDERS_PER_TURN — total chart renders in one turn, INCLUDING the
 #:                               turn's initial perception render. A further
 #:                               render call is refused with "render_cap"; the

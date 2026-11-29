@@ -104,9 +104,9 @@ TOOL_DESCRIPTIONS: Dict[str, str] = {
               "render_id and manifest.",
     "level_lookup": "Find exact facts for a chart tag, existing level_key, or price neighbourhood. "
                     "This is the only source of a level price you may state.",
-    "candle_lookup": "Return exact OHLC for an inclusive candle-index range, with index 0 as the newest candle "
-                     "and larger indexes moving left to older candles, matching chart_control. Request at most 20 candles. "
-                     "Only the selected range is returned; use its index and timestamp directly.",
+    "candle_lookup": "Return exact OHLC for an inclusive candle_index range. This always indexes candles, never "
+                     "line-chart dots: use from_candle_index/to_candle_index, where 0 is the newest candle and larger "
+                     "indexes are older. Request at most 20 candles. Dot indexes are only for visible line-chart drawing anchors.",
     "add_pin": "Hold an existing level across timeframes by its level_key.",
     "release_pin": "Release a pin by subscription_id or level_key.",
     "add_watch": "Defer observation to a time window: arm an available condition with an expiry.",
@@ -121,8 +121,10 @@ TOOL_DESCRIPTIONS: Dict[str, str] = {
                      "Use `zoom_at_point` with index, price, x_factor, and y_factor to zoom around a data point; "
                      "factors above 1 zoom in and below 1 zoom out. Use `fit_region` with inclusive candle-index "
                      "and price bounds plus context/padding to frame an area, or `reset_view` to restore the "
-                     "timeframe default. Each action returns a fresh screenshot, coordinate_map, view_id, and "
-                     "measured x/y scale; use the newest view_id. Do not use pixel paths to scale axes.",
+                     "timeframe default. Each action returns a fresh screenshot and coordinate_map. The view_id "
+                     "stays the same for cursor and drawing actions; it changes after zoom, fit, reset, or set_view. "
+                     "On a stale_view_id error, call observe and use its returned map before retrying. "
+                     "Do not use pixel paths to scale axes.",
     "draw_line": "Draw a thin black line (diagonal trendline or horizontal level) on the chart. "
                  "Give timeframe + two points {time, price}; style {color, width, dash, alpha, fontSize}; "
                  "optional text label and reason. Coordinates are exact data coordinates — "
@@ -146,7 +148,7 @@ TOOL_SCHEMAS: Dict[str, Dict[str, Any]] = {
         "type": "object",
         "properties": {
             "action": {"type": "string", "enum": ["observe", "move", "move_to", "zoom_at_point", "fit_region", "reset_view"]},
-            "view_id": {"type": "string", "description": "Current chart screenshot revision; omit only for observe."},
+            "view_id": {"type": "string", "description": "Current chart view ID; omit for observe. Changes only when timeframe, data window, or scale changes."},
             "index": {
                 "type": "integer", "minimum": 0,
                 "description": "Candle index from the current coordinate_map: 0 is newest/rightmost; older candles increase toward the left.",
@@ -183,7 +185,7 @@ TOOL_SCHEMAS: Dict[str, Dict[str, Any]] = {
             "timeframe": {"type": "string", "description": "e.g. M15, H2, D1"},
             "chart_type": {
                 "type": "string", "enum": ["candles", "line"],
-                "description": "Choose candles or a close-price line. Line mode marks confirmed close turning points; their index and price are listed in the returned line_chart map.",
+                "description": "Choose candles or a close-price line. Line mode marks confirmed close turning points; the returned line_chart map gives each visible dot a dot_index, candle_index, exact close/price, time, and turn_type.",
             },
             "families": {
                 "type": "array",
@@ -228,12 +230,12 @@ TOOL_SCHEMAS: Dict[str, Dict[str, Any]] = {
         "type": "object",
         "properties": {
             "timeframe": {"type": "string", "description": "e.g. M15, H4, D1"},
-            "from_index": {"type": "integer", "minimum": 0,
-                            "description": "Inclusive start index from the newest candle (0 = latest)."},
-            "to_index": {"type": "integer", "minimum": 0,
-                          "description": "Inclusive end index; larger values are older candles. Select at most 20 candles total."},
+            "from_candle_index": {"type": "integer", "minimum": 0,
+                            "description": "Inclusive start candle_index (0 = newest candle). Never use dot_index here."},
+            "to_candle_index": {"type": "integer", "minimum": 0,
+                          "description": "Inclusive end candle_index; larger values are older candles. Select at most 20 candles total."},
         },
-        "required": ["timeframe", "from_index", "to_index"],
+        "required": ["timeframe", "from_candle_index", "to_candle_index"],
         "additionalProperties": False,
     },
     "add_pin": {
@@ -775,6 +777,7 @@ class ToolRegistry:
         self._renderer = renderer
         self._chart_action = chart_action
         self._initial_chart_view_id = str(chart_view_id or "")
+        self._latest_coordinate_map: Optional[Dict[str, Any]] = None
         self._chart_image_dir = None
         self._latest_image_path = ""
         self._pending_drawing: Optional[Dict[str, Any]] = None
@@ -991,50 +994,59 @@ class ToolRegistry:
         props = params["properties"]
         props["view_id"] = {
             "type": "string",
-            "description": "The latest chart screenshot revision returned by chart_control.",
+            "description": "Current chart view ID from observe or the latest view-changing action.",
         }
         props["points"] = {
             "type": "array",
             "items": {
                 "type": "object",
                 "properties": {
-                    "index": {
-                        "type": "integer", "minimum": 0,
-                        "description": "Index 0 is the newest loaded candle at right; larger indices move left toward older candles.",
-                    },
                     "price": {
                         "type": "number",
                         "description": "Exact price at this anchor; use the source candle's high or low for a wick-level start.",
                     },
+                    "candle_index": {
+                        "type": "integer", "minimum": 0,
+                        "description": "Candlestick mode drawing anchor: 0 is the newest loaded candle at right; larger indices are older.",
+                    },
+                    "dot_index": {
+                        "type": "integer", "minimum": 0,
+                        "description": "Line-chart mode drawing anchor: select a visible turning-point dot from the latest coordinate_map; dot_index 0 is newest. Use this alone and the chart resolves its candle and exact close.",
+                    },
                 },
-                "required": ["index", "price"],
+                "anyOf": [{"required": ["dot_index"]}, {"required": ["candle_index", "price"]}],
                 "additionalProperties": False,
             },
             "minItems": 2,
             "maxItems": 2,
-            "description": "Two zero-based candle indices and exact prices from the latest coordinate_map.",
+            "description": "Two anchors from the latest coordinate_map. Use {dot_index} in line-chart mode and {candle_index, price} in candlestick mode.",
         }
         if name == "draw_line":
             props["level"] = {
                 "type": "object",
                 "properties": {
-                    "index": {
+                    "candle_index": {
                         "type": "integer", "minimum": 0,
-                        "description": "Index 0 is the newest loaded candle at right; larger indices move left toward older candles.",
+                        "description": "Candlestick mode anchor: 0 is the newest loaded candle at right; larger indices are older.",
                     },
                     "field": {
                         "type": "string", "enum": ["O", "H", "L", "C"],
                         "description": "Resolve the selected candle's exact Open, High, Low, or Close from the live chart data.",
                     },
+                    "dot_index": {
+                        "type": "integer", "minimum": 0,
+                        "description": "Line-chart mode anchor: resolve this visible turning-point dot to its candle index and exact close.",
+                    },
                 },
-                "required": ["index", "field"],
+                "anyOf": [{"required": ["dot_index"]}, {"required": ["candle_index", "field"]}],
                 "additionalProperties": False,
-                "description": "Identify a candle wick/body level without copying its price.",
+                "description": "Identify a candle wick/body with candle_index and field, or a visible line-chart turning point with dot_index.",
             }
-            props["end_index"] = {
+            props["end_candle_index"] = {
                 "type": "integer", "minimum": 0,
-                "description": "Optional other endpoint for a level marker; defaults to the adjacent candle, making a short marker.",
+                "description": "Optional other candle-index endpoint for a level marker; defaults to the adjacent candle, making a short marker.",
             }
+            props.pop("end_index", None)
         props["preview_id"] = {
             "type": "string",
             "description": "Returned by the preview call; required for confirm or cancel.",
@@ -1051,13 +1063,16 @@ class ToolRegistry:
     def _screen_drawing_description(name: str) -> str:
         shape = "line" if name == "draw_line" else "box"
         return (
-            f"Preview a {shape} from the latest coordinate_map. For draw_line you may pass either two {{index, price}} "
-            "points or `level: {index, field}` where field is O/H/L/C; the browser resolves the exact OHLC price. "
-            "A level defaults to a short line ending at the adjacent candle; set end_index for another span. "
+            f"Preview a {shape} from the latest coordinate_map. Use `{{dot_index}}` anchors in line-chart mode; each "
+            "resolves to its exact candle and close. In candlestick mode use `{candle_index, price}` anchors. "
+            "For draw_line, `level` may use `{dot_index}` or `{candle_index, field}` where field is O/H/L/C. "
+            "A level defaults to a short line ending at the adjacent candle; set end_candle_index for another span. "
             "For a wick marker, anchor the start to the candle that owns that wick. Lines can cross candles. "
-            "Inspect the returned screenshot; then call this tool with the returned preview_id, "
-            "latest view_id, and confirm=true to save it. Resubmit points to adjust, or use "
-            "confirm=false to cancel. Use concise chart labels (for example BOS, R, S, HH, or 10D H)."
+            "Inspect the returned screenshot; then confirm the matching preview_id to save it. "
+            "Preview, adjust, confirm, and cancel actions keep the same view_id because they do not change "
+            "the candle map. If the chart was zoomed or changed, call chart_control observe and use its new "
+            "view_id. On stale_view_id, observe first; never repeat the same call with the stale ID. "
+            "Use concise chart labels (for example BOS, R, S, HH, or 10D H)."
         )
 
     def _capture_chart_image(self, payload: Dict[str, Any]) -> Dict[str, Any]:
@@ -1097,10 +1112,17 @@ class ToolRegistry:
         except Exception as exc:  # noqa: BLE001 - UI availability must not crash the turn
             raise StoreError("chart_action_failed", str(exc) or "chart action failed") from exc
         if isinstance(response, dict):
+            previous_view_id = self._initial_chart_view_id
             latest_view_id = str(response.get("view_id") or "")
             if latest_view_id:
                 self._initial_chart_view_id = latest_view_id
-            response = self._capture_chart_image(dict(response.get("result") or {})) | {
+            result = dict(response.get("result") or {})
+            coordinate_map = result.get("coordinate_map")
+            if isinstance(coordinate_map, dict) and coordinate_map.get("view_id") == latest_view_id:
+                self._latest_coordinate_map = coordinate_map
+            elif latest_view_id and latest_view_id != previous_view_id:
+                self._latest_coordinate_map = None
+            response = self._capture_chart_image(result) | {
                 "ok": response.get("ok"), "error": response.get("error", ""),
                 "view_id": latest_view_id,
             }
@@ -1110,6 +1132,40 @@ class ToolRegistry:
         response.pop("ok", None)
         response.pop("error", None)
         return response
+
+    def _resolve_line_dot(self, dot_index: int, view_id: str) -> Dict[str, Any]:
+        """Resolve a visible dot index through the coordinate map for this exact view."""
+        coordinate_map = self._latest_coordinate_map
+        if not coordinate_map or coordinate_map.get("view_id") != view_id:
+            raise StoreError(
+                "stale_view_id",
+                "dot_index belongs to a different or unknown chart view; observe the current chart and use its map",
+            )
+        if coordinate_map.get("chart_type") != "line":
+            raise StoreError("invalid_dot_index", "dot_index anchors are only valid in line-chart mode")
+        turning_points = (coordinate_map.get("line_chart") or {}).get("turning_points") or []
+        match = next(
+            (point for point in turning_points if int(point.get("dot_index", -1)) == dot_index),
+            None,
+        )
+        if not isinstance(match, dict):
+            raise StoreError("invalid_dot_index", "dot_index is not in the latest visible turning-point map")
+        try:
+            candle_index = int(match["candle_index"])
+            close = float(match.get("close", match.get("price")))
+            timestamp = int(match["time"])
+        except (KeyError, TypeError, ValueError) as exc:
+            raise StoreError("invalid_dot_index", "the selected dot is missing its candle index, close, or time") from exc
+        if candle_index < 0 or not math.isfinite(close):
+            raise StoreError("invalid_dot_index", "the selected dot has invalid candle data")
+        return {
+            "dot_index": dot_index,
+            "candle_index": candle_index,
+            "index": candle_index,
+            "time": timestamp,
+            "price": close,
+            "close": close,
+        }
 
     def execute(self, call: ToolCall) -> ToolResult:
         """Run one tool call. **Never raises** — a failure is an ``ok=False`` result."""
@@ -1373,19 +1429,23 @@ class ToolRegistry:
     def _tool_candle_lookup(self, args: Dict[str, Any]) -> Dict[str, Any]:
         timeframe = str(args.get("timeframe") or "").upper()
         try:
-            from_index = int(args.get("from_index"))
-            to_index = int(args.get("to_index"))
+            from_index = int(args.get("from_candle_index"))
+            to_index = int(args.get("to_candle_index"))
         except (TypeError, ValueError) as exc:
-            raise StoreError("invalid_range", "candle_lookup needs from_index and to_index") from exc
+            raise StoreError("invalid_range", "candle_lookup needs from_candle_index and to_candle_index; these are candle indexes, not dot indexes") from exc
         if from_index < 0 or to_index < from_index:
-            raise StoreError("invalid_range", "candle_lookup needs 0 <= from_index <= to_index")
+            raise StoreError("invalid_range", "candle_lookup needs 0 <= from_candle_index <= to_candle_index")
         if to_index - from_index + 1 > 20:
             raise StoreError("range_too_large", "candle_lookup returns at most 20 candles per call")
         bars = self._feed.bars(
             self._store.data.symbol, timeframe, bars=MAX_BARS, offset=0,
         )
         if not len(bars):
-            return {"timeframe": timeframe, "index_range": [from_index, to_index], "candles": [], "price_basis": "unknown"}
+            return {
+                "timeframe": timeframe, "index_type": "candle_index",
+                "index_basis": "0=newest candle; larger candle_index values are older; unrelated to dot_index",
+                "candle_index_range": [from_index, to_index], "candles": [], "price_basis": "unknown",
+            }
         newest_offset = len(bars) - 1
         if to_index > newest_offset:
             raise StoreError(
@@ -1394,7 +1454,7 @@ class ToolRegistry:
             )
         candles = [
             {
-                "index": candle_index,
+                "candle_index": candle_index,
                 "time": int(bars.times[newest_offset - candle_index]),
                 "open": float(bars.open[newest_offset - candle_index]),
                 "high": float(bars.high[newest_offset - candle_index]),
@@ -1410,8 +1470,9 @@ class ToolRegistry:
         return {
             "symbol": self._store.data.symbol,
             "timeframe": timeframe,
-            "index_basis": "0=newest; larger indexes are older",
-            "index_range": [from_index, to_index],
+            "index_type": "candle_index",
+            "index_basis": "0=newest candle; larger candle_index values are older; unrelated to dot_index",
+            "candle_index_range": [from_index, to_index],
             "price_basis": price_basis,
             "candles": candles,
         }
@@ -1609,7 +1670,10 @@ class ToolRegistry:
             if not view_id:
                 raise StoreError("missing_view_id", "drawing needs the current chart view_id")
             if view_id != self._initial_chart_view_id:
-                raise StoreError("stale_view_id", "use the latest chart screenshot and view_id")
+                raise StoreError(
+                    "stale_view_id",
+                    "the chart view changed; call chart_control observe, then preview once with its current view_id",
+                )
             preview_id = str(args.get("preview_id") or "")
             pending = self._pending_drawing
             confirm = args.get("confirm")
@@ -1619,7 +1683,7 @@ class ToolRegistry:
                 if pending.get("type") != dtype:
                     raise StoreError("wrong_preview_type", "preview_id belongs to a different drawing tool")
                 if pending.get("view_id") != view_id:
-                    raise StoreError("stale_preview", "the chart changed after preview; preview again")
+                    raise StoreError("stale_preview", "the chart view changed after preview; observe, then preview once again")
                 points = list(pending["points"])
                 timeframe = pending["timeframe"]
                 text = pending["text"]
@@ -1630,7 +1694,7 @@ class ToolRegistry:
                 if not pending or pending.get("preview_id") != preview_id:
                     raise StoreError("unknown_preview", "cancel needs the current preview_id")
                 if pending.get("view_id") != view_id:
-                    raise StoreError("stale_preview", "the chart changed after preview; observe before cancelling")
+                    raise StoreError("stale_preview", "the chart view changed after preview; observe before cancelling")
                 cancelled = self._request_chart_action({
                     "operation": "clear_preview", "view_id": view_id,
                     "payload": {"preview_id": preview_id},
@@ -1641,41 +1705,97 @@ class ToolRegistry:
                 level = args.get("level")
                 if level is not None and dtype != "line":
                     raise StoreError("invalid_chart_level", "OHLC level anchors are supported for lines only")
+                coordinate_map = self._latest_coordinate_map
+                if not coordinate_map or coordinate_map.get("view_id") != view_id:
+                    raise StoreError("stale_view_id", "observe the current chart before drawing; anchor indexes belong to its view_id")
+                chart_type = coordinate_map.get("chart_type")
+                level_payload = None
+                end_index = None
+                dot_anchors: List[Optional[Dict[str, Any]]] = []
+                dot_level = False
+
+                def normalize_anchor(anchor: Dict[str, Any]) -> tuple[Dict[str, Any], Optional[Dict[str, Any]]]:
+                    if set(anchor) == {"dot_index"}:
+                        if chart_type != "line":
+                            raise StoreError("invalid_dot_index", "use dot_index only in line-chart mode")
+                        try:
+                            requested_dot = int(anchor["dot_index"])
+                        except (TypeError, ValueError) as exc:
+                            raise StoreError("invalid_dot_index", "dot_index must be an integer") from exc
+                        if requested_dot < 0:
+                            raise StoreError("invalid_dot_index", "dot_index must be nonnegative")
+                        mapping = self._resolve_line_dot(requested_dot, view_id)
+                        return {"index": mapping["candle_index"], "price": mapping["close"]}, mapping
+                    if set(anchor) != {"candle_index", "price"}:
+                        raise StoreError("invalid_chart_points", "anchor must be {dot_index} or {candle_index, price}")
+                    if chart_type == "line":
+                        raise StoreError("invalid_chart_points", "use dot_index anchors in line-chart mode")
+                    try:
+                        candle_index = int(anchor["candle_index"])
+                        price = float(anchor["price"])
+                    except (TypeError, ValueError) as exc:
+                        raise StoreError("invalid_chart_points", "candle_index and price must be numeric") from exc
+                    if candle_index < 0 or not math.isfinite(price):
+                        raise StoreError("invalid_chart_points", "candle anchors need a nonnegative index and finite price")
+                    return {"index": candle_index, "price": price}, None
+
                 if level is not None:
-                    if not isinstance(level, dict) or set(level) != {"index", "field"}:
-                        raise StoreError("invalid_chart_level", "level needs exactly index and field")
-                    try:
-                        level_index = int(level["index"])
-                    except (TypeError, ValueError) as exc:
-                        raise StoreError("invalid_chart_level", "level index must be an integer") from exc
-                    if level_index < 0 or level["field"] not in {"O", "H", "L", "C"}:
-                        raise StoreError("invalid_chart_level", "level needs a nonnegative index and O/H/L/C field")
-                    end_index = args.get("end_index")
-                    if end_index is None:
-                        end_index = level_index + 1 if level_index == 0 else level_index - 1
-                    try:
-                        end_index = int(end_index)
-                    except (TypeError, ValueError) as exc:
-                        raise StoreError("invalid_chart_level", "end_index must be a nonnegative candle index") from exc
-                    if end_index < 0 or end_index == level_index:
-                        raise StoreError("invalid_chart_level", "end_index must be a different nonnegative candle index")
-                    points = []
-                    level_payload = {"index": level_index, "field": level["field"]}
+                    if not isinstance(level, dict):
+                        raise StoreError("invalid_chart_level", "level needs dot_index or candle_index and field")
+                    if set(level) == {"dot_index"}:
+                        try:
+                            dot_index = int(level["dot_index"])
+                        except (TypeError, ValueError) as exc:
+                            raise StoreError("invalid_chart_level", "dot_index must be an integer") from exc
+                        if dot_index < 0:
+                            raise StoreError("invalid_chart_level", "dot_index must be nonnegative")
+                        if chart_type != "line":
+                            raise StoreError("invalid_dot_index", "use dot_index only in line-chart mode")
+                        mapping = self._resolve_line_dot(dot_index, view_id)
+                        start_anchor = {"index": mapping["candle_index"], "price": mapping["close"]}
+                        dot_anchors = [mapping, None]
+                        default_end_index = mapping["candle_index"]
+                        dot_level = True
+                    elif set(level) == {"candle_index", "field"}:
+                        if chart_type == "line":
+                            raise StoreError("invalid_chart_level", "use {dot_index} in line-chart mode")
+                        try:
+                            level_index = int(level["candle_index"])
+                        except (TypeError, ValueError) as exc:
+                            raise StoreError("invalid_chart_level", "level index must be an integer") from exc
+                        if level_index < 0 or level["field"] not in {"O", "H", "L", "C"}:
+                            raise StoreError("invalid_chart_level", "level needs a nonnegative index and O/H/L/C field")
+                        level_payload = {"candle_index": level_index, "field": level["field"]}
+                        default_end_index = level_index
+                    else:
+                        raise StoreError("invalid_chart_level", "level must be {dot_index} or {candle_index, field}")
+                    end_index = args.get("end_candle_index")
+                    if end_index is not None:
+                        try:
+                            end_index = int(end_index)
+                        except (TypeError, ValueError) as exc:
+                            raise StoreError("invalid_chart_level", "end_index must be a nonnegative candle index") from exc
+                        if end_index < 0 or end_index == default_end_index:
+                            raise StoreError("invalid_chart_level", "end_index must be a different nonnegative candle index")
+                    if dot_level:
+                        if end_index is None:
+                            end_index = start_anchor["index"] + 1 if start_anchor["index"] == 0 else start_anchor["index"] - 1
+                        points = [start_anchor, {"index": end_index, "price": start_anchor["price"]}]
+                        if end_index < 0 or end_index == start_anchor["index"]:
+                            raise StoreError("invalid_chart_level", "end candle index must differ from the dot's candle index")
+                        level_payload = None
+                    else:
+                        points = []
                 else:
                     if not isinstance(args.get("points"), list) or len(args["points"]) != 2:
-                        raise StoreError("invalid_chart_points", "preview needs two {index, price} anchors or one OHLC level")
+                        raise StoreError("invalid_chart_points", "preview needs two {dot_index} or {candle_index, price} anchors, or one level")
                     points = []
                     for point in args["points"]:
                         if not isinstance(point, dict):
-                            raise StoreError("invalid_chart_points", "each anchor needs index and price")
-                        try:
-                            index = int(point.get("index"))
-                            price = float(point.get("price"))
-                        except (TypeError, ValueError) as exc:
-                            raise StoreError("invalid_chart_points", "each anchor needs a candle index and price") from exc
-                        if index < 0 or not math.isfinite(price):
-                            raise StoreError("invalid_chart_points", "anchors need nonnegative indices and finite prices")
-                        points.append({"index": index, "price": price})
+                            raise StoreError("invalid_chart_points", "each anchor needs dot_index or candle_index and price")
+                        normalized, dot_anchor = normalize_anchor(point)
+                        points.append(normalized)
+                        dot_anchors.append(dot_anchor)
                 if pending and preview_id and pending.get("preview_id") != preview_id:
                     raise StoreError("unknown_preview", "adjustment preview_id is no longer active")
                 text = str(args.get("text") or (pending or {}).get("text") or "")
@@ -1691,13 +1811,20 @@ class ToolRegistry:
                     "operation": f"preview_draw_{dtype}",
                     "view_id": view_id,
                     "payload": {
-                        **({"level": level_payload, "end_index": end_index} if level is not None else {"points": points}),
+                        **({"level": level_payload, "end_index": end_index} if level_payload is not None else {"points": points}),
                         "preview_id": preview_id, "text": text, "style": style,
                     },
                 })
                 resolved = preview.get("resolved_points") or []
                 if len(resolved) != 2:
                     raise StoreError("invalid_chart_points", "chart did not resolve both drawing anchors")
+                for index, dot_anchor in enumerate(dot_anchors):
+                    if dot_anchor is not None and isinstance(resolved[index], dict):
+                        resolved[index].update({
+                            "dot_index": dot_anchor["dot_index"],
+                            "candle_index": dot_anchor["candle_index"],
+                            "close": dot_anchor["close"],
+                        })
                 canonical_points = [
                     {key: point[key] for key in ("index", "time", "price") if key in point}
                     for point in resolved

@@ -32,6 +32,8 @@ clear message rather than at import time.
 from __future__ import annotations
 
 import email.utils
+import base64
+import hashlib
 import http.client
 import json
 import logging
@@ -199,7 +201,7 @@ class AgentConfig:
     model: str = "gpt-4o-mini"
     api_base: str = "https://api.openai.com/v1"
     #: Name of the environment variable holding the key. A **blank** value means a
-    #: keyless endpoint (e.g. ``LLM_PROVIDER=local``): no key is read, none is
+    #: keyless endpoint (e.g. the shared OpenAI-compatible gateway): no key is read, none is
     #: required, and no ``Authorization`` header is sent.
     api_key_env: str = "OPENAI_API_KEY"
     max_tokens: int = DEFAULT_MAX_TOKENS
@@ -404,7 +406,7 @@ def make_transport(config: AgentConfig) -> Transport:
     :class:`RuntimeError` when it is absent *and* on every call, so a missing key
     is reported before any bytes go on the wire. A **blank** ``api_key_env`` means
     a *keyless* endpoint (a local proxy that injects its own credential, e.g.
-    ``LLM_PROVIDER=local``): no key is read, none is required, and no
+    the shared OpenAI-compatible gateway): no key is read, none is required, and no
     ``Authorization`` header is sent. Deliberately stdlib-only
     (``urllib.request``): the live path is the one impure edge and it must not pull
     a third-party HTTP client into the import graph. Only call this in live mode.
@@ -686,6 +688,8 @@ class AgentService:
         self._activity_events = deque(maxlen=500)
         self._chart_action_broker = ChartActionBroker()
         self._chart_action_context = threading.local()
+        self._chat_cancel_lock = threading.Lock()
+        self._chat_cancel_events: Dict[str, threading.Event] = {}
 
     def request_chart_action(
         self, action: Dict[str, Any], *, timeout: float = MAX_ACTION_WAIT_S
@@ -707,9 +711,37 @@ class AgentService:
         response = self._chart_action_broker.request(
             action, emit, scope_id=scope_id, timeout=timeout,
         )
+        response_result = response.get("result")
+        if isinstance(response_result, dict) and response_result.get("screenshot_base64"):
+            render_id = self._persist_chat_screenshot(response_result.get("screenshot_base64"))
+            if render_id:
+                response_result["screenshot_render_id"] = render_id
         if response.get("view_id"):
             self._chart_action_context.view_id = str(response["view_id"])
         return response
+
+    def _persist_chat_screenshot(self, encoded: Any) -> str:
+        """Save one browser chart screenshot in the normal render store."""
+        raw_value = str(encoded or "")
+        if raw_value.startswith("data:image/") and "," in raw_value:
+            raw_value = raw_value.split(",", 1)[1]
+        try:
+            image = base64.b64decode(raw_value, validate=True)
+        except (ValueError, TypeError):
+            return ""
+        if not image.startswith(b"\x89PNG\r\n\x1a\n") or len(image) > 16 * 1024 * 1024:
+            return ""
+        render_id = "r_chat_" + hashlib.sha256(image).hexdigest()[:16]
+        try:
+            out_dir = os.path.realpath(str(self.config.out_dir or DEFAULT_RENDER_DIR))
+            os.makedirs(out_dir, exist_ok=True)
+            path = os.path.join(out_dir, f"{render_id}.png")
+            if not os.path.isfile(path):
+                with open(path, "xb") as image_file:
+                    image_file.write(image)
+            return render_id if os.path.isfile(path) else ""
+        except (FileExistsError, OSError):
+            return ""
 
     def respond_chart_action(self, action_id: str, response: Dict[str, Any]) -> bool:
         """Resolve the one pending browser action; unknown IDs are stale requests."""
@@ -1099,6 +1131,7 @@ class AgentService:
     def chat_turn(
         self, message: str, emit: Optional[Callable[[str, Dict[str, Any]], None]] = None,
         *, chart_scope_id: str = "", chart_view_id: str = "",
+        cancel_check: Optional[Callable[[], bool]] = None,
     ) -> Dict[str, Any]:
         """A free-form chat turn: the human asks, the agent answers using tools.
 
@@ -1136,6 +1169,7 @@ class AgentService:
                     str(message or "").strip(), activity=emit,
                     chart_action=self.request_chart_action if chart_scope_id and chart_view_id else None,
                     chart_view_id=chart_view_id,
+                    cancel_check=cancel_check,
                 )
             except Exception as exc:  # noqa: BLE001 — report, never raise out
                 self._record_failure("chat_turn", exc)
@@ -1197,7 +1231,20 @@ class AgentService:
                 "output": dict(result.output or {}),
             }
 
-    def chat_stream(self, message: str, *, chart_view_id: str = ""):
+    def cancel_chat(self, scope_id: str) -> bool:
+        """Request cooperative cancellation for one live dashboard chat turn."""
+        key = str(scope_id or "")
+        if not key:
+            return False
+        with self._chat_cancel_lock:
+            event = self._chat_cancel_events.get(key)
+        if event is None:
+            return False
+        event.set()
+        self.cancel_chart_action("chat stopped by user", scope_id=key)
+        return True
+
+    def chat_stream(self, message: str, *, chart_view_id: str = "", scope_id: str = ""):
         """Yield ``(event, payload)`` pairs for one chat turn, live.
 
         The turn runs on a daemon thread (it can take a minute or more at a
@@ -1214,7 +1261,10 @@ class AgentService:
         import uuid as _uuid
 
         q: _queue.Queue = _queue.Queue()
-        scope_id = _uuid.uuid4().hex
+        scope_id = str(scope_id or _uuid.uuid4().hex)
+        cancel_event = _threading.Event()
+        with self._chat_cancel_lock:
+            self._chat_cancel_events[scope_id] = cancel_event
 
         def emit(event: str, data: Optional[Dict[str, Any]] = None) -> None:
             try:
@@ -1229,7 +1279,10 @@ class AgentService:
                     "chart_scope_id": scope_id,
                     "chart_view_id": str(chart_view_id or ""),
                 })
-                result = self.chat_turn(message, emit=emit, chart_scope_id=scope_id, chart_view_id=chart_view_id)
+                result = self.chat_turn(
+                    message, emit=emit, chart_scope_id=scope_id,
+                    chart_view_id=chart_view_id, cancel_check=cancel_event.is_set,
+                )
                 emit("done", result)
             except Exception as exc:  # noqa: BLE001 — every stream must end
                 self._record_failure("chat_stream", exc)
@@ -1243,6 +1296,7 @@ class AgentService:
 
         worker = _threading.Thread(target=run, name="agent-chat-turn", daemon=True)
         worker.start()
+        finished = False
         try:
             while True:
                 try:
@@ -1253,10 +1307,15 @@ class AgentService:
                     yield ("heartbeat", {"at": time.time()})
                     continue
                 if item is None:
+                    finished = True
                     return
                 yield item
         finally:
-            self.cancel_chart_action("chat stream disconnected", scope_id=scope_id)
+            if not finished:
+                cancel_event.set()
+                self.cancel_chart_action("chat stream disconnected", scope_id=scope_id)
+            with self._chat_cancel_lock:
+                self._chat_cancel_events.pop(scope_id, None)
 
     def _remember_render_from_chat(self, result: ChatTurnResult) -> None:
         """Cache the last chat render so the panel can serve it."""
@@ -1578,6 +1637,33 @@ class AgentService:
             1 for entry in calls
             if not ((entry or {}).get("result") or {}).get("ok", True)
         )
+        history_calls = []
+        for entry in calls:
+            entry = entry if isinstance(entry, dict) else {}
+            call = entry.get("call") if isinstance(entry.get("call"), dict) else {}
+            result = entry.get("result") if isinstance(entry.get("result"), dict) else {}
+            payload = result.get("result") if isinstance(result.get("result"), dict) else {}
+            image_ids = []
+            screenshot_id = str(payload.get("screenshot_render_id") or "")
+            if not screenshot_id and payload.get("screenshot_base64"):
+                screenshot_id = self._persist_chat_screenshot(payload.get("screenshot_base64"))
+            if screenshot_id:
+                image_ids.append(screenshot_id)
+            render_id = str(payload.get("render_id") or "")
+            manifest = payload.get("manifest") if isinstance(payload.get("manifest"), dict) else {}
+            render_id = render_id or str(manifest.get("render_id") or "")
+            if render_id and render_id not in image_ids:
+                image_ids.append(render_id)
+            preview_payload = dict(payload)
+            preview_payload.pop("screenshot_base64", None)
+            history_calls.append({
+                "name": str(call.get("name") or result.get("name") or "tool"),
+                "arguments": dict(call.get("arguments") or {}),
+                "ok": bool(result.get("ok", True)),
+                "error": str(result.get("error") or ""),
+                "preview": str(result.get("error") or repr(preview_payload))[:320],
+                "images": image_ids,
+            })
         return {
             "id": conclusion["turn_id"],
             "trigger": conclusion["trigger"],
@@ -1602,6 +1688,7 @@ class AgentService:
             "message": str(getattr(turn, "trigger_detail", "") or ""),
             "chat_response": str(output.get("chat_response") or ""),
             "render_id": str(output.get("render_id") or ""),
+            "tool_calls": history_calls,
         }
 
     def _turn_rows(self, limit: int) -> List[Dict[str, Any]]:
