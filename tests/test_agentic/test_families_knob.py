@@ -5,14 +5,12 @@ tab (``config/families_state.json`` via ``strategy.families_registry``); the
 enabled set is injected into :class:`AgentLoop` (``families=``) and must restrict
 exactly four things, nothing more:
 
-1. the ``set_view`` tool schema's family selector the model is shown,
-2. the level lookup and pin family selectors,
-3. the ``set_view`` handler (disabled families dropped, reported deferred),
-4. every snapshot/render fetch (a persisted view naming a since-disabled
+1. the chart_control config tool schema's families exposure (removed — no indicator
+   families are offered to the model since indicators are hidden from the agent),
+2. every snapshot/render fetch (a persisted view naming a since-disabled
    family never leaks into a chart),
-5. the system prompt's indicator guide (no definition for a family the agent
+3. the system prompt's indicator guide (no definition for a family the agent
    cannot see).
-6. execution-time family queries (a disabled family cannot be queried or pinned).
 
 Everything here runs on the shared stubs — zero API spend, no MT5, no network.
 """
@@ -43,158 +41,6 @@ def _registry(tmp_path, clock, *, enabled=None, **kwargs):
         FakeRenderer(out_dir=tmp_path / "renders", clock=clock),
         enabled_families=enabled, **kwargs,
     )
-
-
-# --------------------------------------------------------------------------- #
-# 1. The tool schema the model sees
-# --------------------------------------------------------------------------- #
-
-def test_set_view_schema_enum_is_the_enabled_set(tmp_path):
-    clock = FakeClock(at(8, 0))
-    reg = _registry(tmp_path, clock, enabled=["sr", "crt", "liquidity"])
-    schema = next(s for s in reg.schemas() if s["name"] == "set_view")
-    assert schema["parameters"]["properties"]["families"]["enum"] == [
-        "sr", "crt", "liquidity",
-    ]
-
-
-def test_no_knob_keeps_the_shipped_schema_untouched(tmp_path):
-    """``None`` (no callable / all enabled) must not rewrite the shipped enum:
-    every known family stays offered, exactly as before the knob existed."""
-    clock = FakeClock(at(8, 0))
-    reg = _registry(tmp_path, clock, enabled=None)
-    schema = next(s for s in reg.schemas() if s["name"] == "set_view")
-    assert schema["parameters"]["properties"]["families"]["items"]["enum"] == list(
-        KNOWN_FAMILIES
-    )
-
-
-def test_zero_enabled_families_are_not_exposed_in_tool_schemas(tmp_path):
-    clock = FakeClock(at(8, 0))
-    reg = _registry(tmp_path, clock, enabled=[])
-    schemas = {schema["name"]: schema for schema in reg.schemas()}
-
-    assert "families" not in schemas["set_view"]["parameters"]["properties"]
-    assert "family" not in schemas["level_lookup"]["parameters"]["properties"]
-    assert "family" not in schemas["add_pin"]["parameters"]["properties"]
-
-
-def test_zero_enabled_set_view_result_hides_indicator_controls(tmp_path):
-    clock = FakeClock(at(8, 0))
-    reg = _registry(tmp_path, clock, enabled=[])
-    res = reg.execute(ToolCall(name="set_view", arguments={
-        "symbol": "XAUUSDm", "timeframe": "D1", "bars": 100,
-    }))
-
-    assert res.ok
-    assert not {"families", "status_filter", "families_deferred"}.intersection(res.result)
-
-
-def test_disabled_family_lookup_and_pin_are_refused(tmp_path):
-    clock = FakeClock(at(8, 0))
-    reg = _registry(tmp_path, clock, enabled=[])
-
-    lookup = reg.execute(ToolCall(name="level_lookup", arguments={
-        "family": "sr", "timeframe": "D1",
-    }))
-    pin = reg.execute(ToolCall(name="add_pin", arguments={
-        "family": "fvg", "price": 4150.0, "timeframe": "D1",
-    }))
-
-    assert not lookup.ok and "unavailable" in lookup.error
-    assert not pin.ok and "unavailable" in pin.error
-
-
-def test_enabled_family_filter_applies_to_all_family_selectors(tmp_path):
-    clock = FakeClock(at(8, 0))
-    reg = _registry(tmp_path, clock, enabled=["sr"])
-    schemas = {schema["name"]: schema for schema in reg.schemas()}
-    props = {name: schema["parameters"]["properties"] for name, schema in schemas.items()}
-
-    assert props["set_view"]["families"]["items"]["enum"] == ["sr"]
-    assert props["level_lookup"]["family"]["enum"] == ["sr"]
-    assert props["add_pin"]["family"]["enum"] == ["sr"]
-
-
-def test_disabled_families_are_hidden_from_empty_settings_prompts():
-    chat = prompts.build_chat_system_prompt(enabled_families=[])
-    watcher = prompts.build_system_prompt(enabled_families=[])
-
-    assert "set_view chooses what you look at (symbol, timeframe, families" not in chat
-    assert "indicator family" not in chat.lower()
-    assert "Project-specific indicator guide" not in watcher
-    assert "indicator chart" not in watcher
-    assert "indicator-based claims" not in watcher
-    assert "Required Alchemist MSNR/MNSR workflow" not in watcher
-    assert "level_forms" not in chat.lower()
-    assert "level_forms" not in watcher.lower()
-    assert "condition vocabulary" not in chat.lower()
-    assert "condition vocabulary" not in watcher.lower()
-    assert "fvg/ob" not in chat.lower()
-
-
-def test_watch_schema_only_exposes_non_indicator_conditions_when_all_disabled(tmp_path):
-    clock = FakeClock(at(8, 0))
-    reg = _registry(tmp_path, clock, enabled=[])
-    schema = next(s for s in reg.schemas() if s["name"] == "add_watch")
-    conditions = schema["parameters"]["properties"]["condition"]["enum"]
-
-    assert set(conditions) == {
-        "price_crosses", "price_enters_zone", "range_expands",
-        "session_opens", "session_closes", "time_reached",
-    }
-
-
-def test_disabled_indicator_watch_condition_is_refused_at_execution(tmp_path):
-    clock = FakeClock(at(8, 0))
-    reg = _registry(tmp_path, clock, enabled=[])
-    result = reg.execute(ToolCall(name="add_watch", arguments={
-        "condition": "level_forms", "params": {"family": "sr"},
-    }))
-
-    assert not result.ok
-    assert "unavailable" in result.error
-
-
-# --------------------------------------------------------------------------- #
-# 2. The set_view handler
-# --------------------------------------------------------------------------- #
-
-def test_set_view_drops_disabled_families_and_reports_them_deferred(tmp_path):
-    clock = FakeClock(at(8, 0))
-    reg = _registry(tmp_path, clock, enabled=["sr", "crt"])
-    res = reg.execute(
-        ToolCall(call_id="t1", name="set_view", arguments={"families": ["sr", "qm", "crt"]})
-    )
-    assert res.ok
-    assert res.result["families"] == ["sr", "crt"]
-    assert res.result["families_deferred"] == ["qm"]
-    # the store view only ever holds enabled families
-    assert list(reg._store.data.view.families) == ["sr", "crt"]
-
-
-def test_context_view_never_seeds_a_disabled_liquidity_family(tmp_path):
-    """The MNSR first-view repair seeds liquidity — unless the operator turned
-    liquidity off; then the first *enabled* family stands in."""
-    clock = FakeClock(at(8, 0))
-    reg = _registry(
-        tmp_path, clock, enabled=["sr", "crt"], require_context_view=True,
-    )
-    res = reg.execute(
-        ToolCall(call_id="t2", name="set_view", arguments={"families": ["sr"]})
-    )
-    assert res.ok
-    assert "liquidity" not in res.result["families"]
-    assert res.result["families"][0] == "sr"
-
-
-def test_context_view_still_seeds_liquidity_when_enabled(tmp_path):
-    clock = FakeClock(at(8, 0))
-    reg = _registry(tmp_path, clock, enabled=["sr", "liquidity"], require_context_view=True)
-    res = reg.execute(
-        ToolCall(call_id="t3", name="set_view", arguments={"families": ["sr"]})
-    )
-    assert res.result["families"][0] == "liquidity"
 
 
 # --------------------------------------------------------------------------- #
@@ -317,8 +163,9 @@ def test_loop_injects_families_into_every_request_and_registry(tmp_path):
     outcome = loop.run_turn(trigger="request", detail="human asked")
     assert outcome.ok
     request = seen[0]
-    set_view = next(t for t in request.tools if t["name"] == "set_view")
-    assert set_view["parameters"]["properties"]["families"]["enum"] == ["sr", "crt"]
+    # chart_control no longer exposes families; the schema no longer has it.
+    control = next(t for t in request.tools if t["name"] == "chart_control")
+    assert "families" not in control["parameters"]["properties"]
     assert "`qm`" not in request.system_prompt
     assert "`crt` (Candle Range Theory)" in request.system_prompt
     assert request.system_prompt.count("Playbook addendum") == 1
@@ -344,10 +191,8 @@ def test_loop_families_fallback_degrades_to_all_families(tmp_path):
     outcome = loop.run_turn(trigger="request", detail="human asked")
     assert outcome.ok
     request = seen[0]
-    set_view = next(t for t in request.tools if t["name"] == "set_view")
-    assert set_view["parameters"]["properties"]["families"]["items"]["enum"] == list(
-        KNOWN_FAMILIES
-    )
+    control = next(t for t in request.tools if t["name"] == "chart_control")
+    assert "families" not in control["parameters"]["properties"]
 
 
 def test_chat_turn_registry_is_also_restricted(tmp_path):
@@ -368,9 +213,6 @@ def test_chat_turn_registry_is_also_restricted(tmp_path):
     record = next(
         t for t in store.data.turns if t.trigger is Trigger.REQUEST
     )
-    # the turn logged; the registry restriction itself is proven by the
-    # registry-level tests above — here we prove chat_turn runs with the knob
-    # injected without erroring.
     assert record.trigger_detail == "hello"
 
 

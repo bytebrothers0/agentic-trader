@@ -681,40 +681,15 @@ document.addEventListener("DOMContentLoaded", () => {
           ? { x: agentCrosshairPixel.x, y: agentCrosshairPixel.y, index, time: candle.time, price: Number(price) }
           : null;
       })() : null;
-      const recent = candles.slice(-10);
       return {
-        schema: "chart-coordinate-map-v1",
         view_id: viewId,
         chart_type: state.chartType,
-        frame: { width: AGENT_CHART_WIDTH, height: AGENT_CHART_HEIGHT },
-        plot: { left: 0, top: 0, right: width, bottom: height, width, height },
-        x_axis: {
-          unit: "loaded candle index; zero is the newest candle at right; older candles increase toward left",
-          index_direction: "increases_toward_left",
-          visible_index_range: [candles.length - 1 - last, candles.length - 1 - first],
-          visible_candle_count: visibleCandleCount,
-          origin_index: 0,
-          origin_x: newestX,
-          bar_spacing_px: pixelsPerCandle,
-          mark_step: 5,
-        },
-        y_axis: {
-          top_price: yMarks[0]?.price, bottom_price: yMarks[yMarks.length - 1]?.price,
-          visible_price_range: visiblePriceRange, pixels_per_price_unit: pixelsPerPriceUnit, marks: yMarks,
-        },
-        scale: {
-          visible_candle_count: visibleCandleCount,
-          pixels_per_candle: pixelsPerCandle,
-          visible_price_range: visiblePriceRange,
-          pixels_per_price_unit: pixelsPerPriceUnit,
-        },
-        cursor,
-        recent_candles: recent.slice().reverse().map((candle, offset) => ({
-          index: offset,
-          time: candle.time, open: candle.open, high: candle.high,
-          low: candle.low, close: candle.close,
-          forming_or_latest: offset === 0,
-        })),
+        visible_index_range: [candles.length - 1 - last, candles.length - 1 - first],
+        visible_candle_count: visibleCandleCount,
+        visible_price_range: visiblePriceRange,
+        pixels_per_candle: pixelsPerCandle,
+        pixels_per_price_unit: pixelsPerPriceUnit,
+        cursor: cursor ? { index: cursor.index, price: cursor.price } : null,
         ...(state.chartType === "line" ? {
           line_chart: {
             turning_point_rule: "confirmed three-candle close pivot; dot_index 0 is the newest visible dot, larger dot_index values are older; candle_index is the normal candle index; close is exact",
@@ -991,7 +966,6 @@ document.addEventListener("DOMContentLoaded", () => {
       try {
         if (event.view_id !== oldViewId) {
           result.coordinate_map = coordinateMap(oldViewId);
-          result.scale = result.coordinate_map.scale;
           result.screenshot_base64 = await chartScreenshot();
           return { ok: false, error: "stale chart view; use this current screenshot and view_id", result, view_id: oldViewId };
         }
@@ -1139,7 +1113,6 @@ document.addEventListener("DOMContentLoaded", () => {
           const preview = {
             id: `preview-${payload.preview_id}`, type: operation === "preview_draw_line" ? "line" : "box",
             timeframe: state.timeframe, points: result.resolved_points, text: String(payload.text || ""),
-            style: payload.style || {}, reason: ""
           };
           window.__agentShowDrawingPreview(preview);
           result.preview_id = payload.preview_id;
@@ -1172,12 +1145,11 @@ document.addEventListener("DOMContentLoaded", () => {
         } else if (operation !== "observe") throw new Error("unsupported chart operation");
         if (["zoom_at_point", "fit_region", "reset_view"].includes(operation)) {
           renderAgentDrawings();
-          result.timeframe = state.timeframe;
         }
+        result.timeframe = state.timeframe;
         await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
         if (operation === "observe") result.cursor = centerCrosshair();
         result.coordinate_map = coordinateMap(newViewId);
-        result.scale = result.coordinate_map.scale;
         result.screenshot_base64 = await chartScreenshot();
         agentChartViewId = newViewId;
         return { ok: true, result, view_id: newViewId };
@@ -2017,14 +1989,10 @@ document.addEventListener("DOMContentLoaded", () => {
     agentLabelEls.length = 0;
   }
 
-function drawAgentLine(axPointA, axPointB, style, text) {
+function drawAgentLine(axPointA, axPointB, text) {
     // Match renderer.py: black one-pixel solid line, with a plain 8pt label
     // centered on and rotated to the segment midpoint.
-    const agentColor = isAgenticPage ? "#000000" : "#2563eb";
-    const color = isAgenticPage ? agentColor : (style.color || agentColor);
-    const width = isAgenticPage ? 1 : (style.width != null ? style.width : 1);
-    const dash = isAgenticPage ? false : style.dash === true;
-    const alpha = isAgenticPage ? 1 : (style.alpha != null ? Number(style.alpha) : 1);
+    const agentColor = "#000000";
     const x1 = timeToChartCoordinate(axPointA.time);
     const x2 = timeToChartCoordinate(axPointB.time);
     const y1 = activeChartSeries().priceToCoordinate(axPointA.price);
@@ -2034,27 +2002,24 @@ function drawAgentLine(axPointA, axPointB, style, text) {
       const line = document.createElementNS("http://www.w3.org/2000/svg", "line");
       line.setAttribute("x1", x1); line.setAttribute("y1", y1);
       line.setAttribute("x2", x2); line.setAttribute("y2", y2);
-      line.setAttribute("stroke", color);
-      line.setAttribute("stroke-width", String(width));
+      line.setAttribute("stroke", agentColor);
+      line.setAttribute("stroke-width", "1");
       line.setAttribute("stroke-linecap", "butt");
       line.setAttribute("vector-effect", "non-scaling-stroke");
-      if (dash) line.setAttribute("stroke-dasharray", "5 4");
       svg.appendChild(line);
     }
     // Matplotlib anchors labels at the data midpoint with the baseline on the
     // line, so the HTML label is centered above the same point.
     if (text) {
       const [anchor, price] = drawingMidpoint(axPointA, axPointB);
-      pushLabel(anchor, price, text, "tag-plain agent-line-text", "along-line", drawingFontSize(style), isAgenticPage ? "#000000" : color, alpha);
+      pushLabel(anchor, price, text, "tag-plain agent-line-text", "along-line", 8, agentColor);
       state.chartLabels[state.chartLabels.length - 1].lineA = axPointA;
       state.chartLabels[state.chartLabels.length - 1].lineB = axPointB;
     }
   }
 
-  function drawingFontSize(style) {
-    // renderer.py uses matplotlib points; convert those points to CSS pixels
-    // at the renderer's 100 dpi so the label has the same apparent size.
-    return (Number(style.fontSize) > 0 ? Number(style.fontSize) : 8) * 100 / 72;
+  function drawingFontSize() {
+    return 8 * 100 / 72;
   }
 
   function drawingMidpoint(a, b) {
@@ -2080,13 +2045,9 @@ function drawAgentLine(axPointA, axPointB, style, text) {
     return color;
   }
 
-  function drawAgentBox(p0, p1, style, text) {
-    // Match renderer.py: color-matched one-pixel border and 15% zone fill.
-    const agentColor = isAgenticPage ? "#000000" : "#2563eb";
-    const color = isAgenticPage ? agentColor : (style.color || agentColor);
-    const width = isAgenticPage ? 1 : (style.width != null ? style.width : 1);
-    const dash = isAgenticPage ? false : style.dash === true;
-    const alpha = isAgenticPage ? 1 : (style.alpha != null ? Number(style.alpha) : 1);
+  function drawAgentBox(p0, p1, text) {
+    // Match renderer.py: black one-pixel border and faint fill.
+    const agentColor = "#000000";
     const [x0, x1] = [p0.time, p1.time].sort((a, b) => a - b);
     const [y0, y1] = [p0.price, p1.price].sort((a, b) => a - b);
     // Use one clipped SVG shape instead of four line series. Vertical edges
@@ -2102,11 +2063,10 @@ function drawAgentLine(axPointA, axPointB, style, text) {
         rect.setAttribute("x", Math.min(px0, px1)); rect.setAttribute("y", Math.min(py0, py1));
         rect.setAttribute("width", Math.max(1, Math.abs(px1 - px0)));
         rect.setAttribute("height", Math.max(1, Math.abs(py1 - py0)));
-        rect.setAttribute("fill", isAgenticPage ? "rgba(0,0,0,0.05)" : colorWithAlpha(color, alpha * 0.15));
-        rect.setAttribute("stroke", color);
-        rect.setAttribute("stroke-width", String(width));
+        rect.setAttribute("fill", "rgba(0,0,0,0.05)");
+        rect.setAttribute("stroke", agentColor);
+        rect.setAttribute("stroke-width", "1");
         rect.setAttribute("vector-effect", "non-scaling-stroke");
-        if (dash) rect.setAttribute("stroke-dasharray", "5 4");
         svg.appendChild(rect);
       }
     } catch (_) {
@@ -2115,7 +2075,7 @@ function drawAgentLine(axPointA, axPointB, style, text) {
     // Place the label inside the box at the vertical midpoint of its right edge.
     if (text) {
       const anchor = state.candles.find(c => c.time === x1)?.time || x1;
-      pushLabel(anchor, (y0 + y1) / 2, text, "tag-plain agent-box-text", "inside-right", drawingFontSize(style), isAgenticPage ? "#000000" : color, alpha);
+      pushLabel(anchor, (y0 + y1) / 2, text, "tag-plain agent-box-text", "inside-right", 8, agentColor);
     }
   }
 
@@ -2136,11 +2096,10 @@ function drawAgentLine(axPointA, axPointB, style, text) {
       try {
         if (!locked && !d.locked && d.timeframe && d.timeframe !== activeTf) return;
         const pts = d.points || [];
-        const style = d.style || {};
         if (d.type === "line" && pts.length >= 2) {
-          drawAgentLine(pts[0], pts[1], style, d.text);
+          drawAgentLine(pts[0], pts[1], d.text);
         } else if (d.type === "box" && pts.length >= 2) {
-          drawAgentBox(pts[0], pts[1], style, d.text);
+          drawAgentBox(pts[0], pts[1], d.text);
         } else if (d.type === "text" && pts.length >= 1) {
           const p = pts[0];
           const anchor = barAtOrBefore(p.time) || p.time;
@@ -2243,7 +2202,6 @@ function drawAgentLine(axPointA, axPointB, style, text) {
           <div class="agent-drawing-type">${d.type}</div>
           <div class="agent-drawing-meta">TF: ${d.timeframe || "—"} · ${locked || d.locked || tfMatch ? "visible" : "hidden (other TF)"}${d.locked ? " · locked across timeframes" : ""}</div>
           ${d.text ? `<div class="agent-drawing-text">"${d.text}"</div>` : ""}
-          <div class="agent-drawing-reason">${d.reason || ""}</div>
         </div>
         <button class="agent-drawing-remove" data-id="${d.id}" title="Remove drawing">✕</button>
       `;

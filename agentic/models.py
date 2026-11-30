@@ -285,7 +285,6 @@ class Drawing(Serde):
     created_at: Optional[datetime] = None
     expires_at: Optional[datetime] = None
     source: str = "agent"
-    reason: str = ""
 
 
 @dataclass

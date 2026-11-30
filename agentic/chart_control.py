@@ -20,12 +20,17 @@ MAX_ACTION_BYTES = 64 * 1024
 MAX_RESULT_BYTES = 10 * 1024 * 1024
 MAX_ACTION_WAIT_S = 20.0
 ALLOWED_OPERATIONS = frozenset({
-    "observe", "move", "move_to", "zoom_at_point", "fit_region", "reset_view",
+    "observe", "config", "move", "move_to", "zoom_at_point", "fit_region", "reset_view",
     "preview_draw_line", "preview_draw_box", "clear_preview", "set_view",
     "set_drawing_lock",
 })
 VIEW_CHANGING_OPERATIONS = frozenset({
-    "zoom_at_point", "fit_region", "reset_view", "set_view",
+    "zoom_at_point", "fit_region", "reset_view", "set_view", "config",
+})
+#: Drawing-preview operations do not mutate the viewport, so a browser may
+#: return a different view_id without being rejected as a stale view.
+DRAWING_PREVIEW_OPERATIONS = frozenset({
+    "preview_draw_line", "preview_draw_box", "clear_preview",
 })
 
 
@@ -122,7 +127,15 @@ class ChartActionBroker:
                 "payload": payload,
             })
             if not pending.completed.wait(wait_s):
-                raise ChartActionError("chart client did not respond before the action timed out")
+                # Browser dropped the connection (page refresh, tab closed, etc.).
+                # Return a rejected result instead of raising — the agent needs
+                # a proper tool error, not a hung turn.
+                pending.response = {
+                    "ok": False,
+                    "error": "chart client did not respond before the action timed out",
+                    "result": {},
+                }
+                pending.completed.set()
             response = pending.response or {}
             result = dict(response.get("result") or {})
             return {
@@ -137,49 +150,66 @@ class ChartActionBroker:
                     self._pending = None
 
     def respond(self, action_id: str, response: Dict[str, Any]) -> bool:
-        """Resolve a pending action only when both turn and view match."""
+        """Resolve a pending action only when both turn and view match.
+
+        Every validation failure is recorded as a rejected result and the
+        waiting ``request()`` is always unblocked — a bad browser response must
+        never leave the agent hanging for the full action timeout.
+        """
         response = dict(response or {})
         with self._lock:
             pending = self._pending
             if pending is None or str(action_id) != pending.action_id:
                 return False
-            if str(response.get("turn_id") or "") != pending.turn_id:
-                raise ChartActionError("chart response turn_id does not match")
-            if str(response.get("source_view_id") or "") != pending.view_id:
-                raise ChartActionError("chart response source_view_id does not match")
-            new_view_id = str(response.get("view_id") or "").strip()
-            if not new_view_id or len(new_view_id) > 128:
-                raise ChartActionError("chart response needs a valid view_id")
+            if pending.completed.is_set():
+                return False
+
             ok = response.get("ok") is True
-            if pending.operation in VIEW_CHANGING_OPERATIONS:
-                if new_view_id == pending.view_id:
-                    raise ChartActionError("chart view change needs a new view_id")
-            elif new_view_id != pending.view_id and (
-                ok or "stale chart view" not in str(response.get("error") or "").lower()
-            ):
-                raise ChartActionError("non-view chart action must preserve view_id")
-            result = response.get("result") or {}
-            if not isinstance(result, dict):
-                raise ChartActionError("chart response result must be an object")
+            error = str(response.get("error") or "")[:500]
+            result: Dict[str, Any] = {}
+            rejected = False
             try:
+                if str(response.get("turn_id") or "") != pending.turn_id:
+                    raise ValueError("chart response turn_id does not match")
+                if str(response.get("source_view_id") or "") != pending.view_id:
+                    raise ValueError("chart response source_view_id does not match")
+                new_view_id = str(response.get("view_id") or "").strip()
+                if not new_view_id or len(new_view_id) > 128:
+                    raise ValueError("chart response needs a valid view_id")
+                if pending.operation in DRAWING_PREVIEW_OPERATIONS:
+                    # Previews do not mutate the viewport; accept any view_id.
+                    pass
+                elif pending.operation in VIEW_CHANGING_OPERATIONS:
+                    if new_view_id == pending.view_id:
+                        raise ValueError("chart view change needs a new view_id")
+                elif new_view_id != pending.view_id and (
+                    ok or "stale chart view" not in str(response.get("error") or "").lower()
+                ):
+                    raise ValueError("non-view chart action must preserve view_id")
+                result = response.get("result") or {}
+                if not isinstance(result, dict):
+                    raise ValueError("chart response result must be an object")
                 _check_finite_numbers(result, path="result")
                 result_view_id = result.get("view_id")
                 if result_view_id is not None and str(result_view_id) != new_view_id:
                     raise ValueError("chart result view_id does not match response view_id")
-                result["view_id"] = new_view_id
                 if _json_size(result) > MAX_RESULT_BYTES:
                     raise ValueError("chart response result is too large")
             except (TypeError, ValueError) as exc:
-                raise ChartActionError(str(exc)) from exc
-            if pending.completed.is_set():
-                return False
+                rejected = True
+                ok = False
+                error = str(exc)[:500]
+                result = {}
+            else:
+                result["view_id"] = str(response.get("view_id") or "").strip()
+
             pending.response = {
                 "ok": ok,
                 "result": result,
-                "error": str(response.get("error") or "")[:500],
+                "error": error,
             }
             pending.completed.set()
-            return True
+            return not rejected
 
     def cancel(self, reason: str = "chart action cancelled", *, scope_id: str = "") -> None:
         """Unblock the worker and discard any unfinished browser request."""

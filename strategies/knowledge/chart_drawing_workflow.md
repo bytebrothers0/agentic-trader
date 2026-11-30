@@ -6,7 +6,7 @@ Use this workflow whenever you inspect or draw on the live chart. The chart is t
 
 - Start with the latest chart screenshot. Find the visible price action and any likely level or zone.
 - Use the line chart to scan close-price swings and clear V/A S/R apexes. Turning-point dots and their index/close data give exact anchors.
-- In line mode, use the latest map's `dot_index` for turning-point drawing anchors. `dot_index: 0` is the newest visible dot; larger dot indexes are older. The map also gives each dot's underlying `candle_index`, exact close, time, and turn type. Never pass a dot index as a candle index. In candlestick mode use `candle_index` and price for drawing anchors. After a view change, get the refreshed map because visible dot indexes may change.
+- In line mode, use the latest map's `dot_index` for turning-point drawing anchors. `dot_index: 0` is the newest visible dot; larger dot indexes are older. The map also gives each dot's underlying `candle_index`, exact close, time, and turn type. Never pass a dot index as a candle index. In candlestick mode use `{candle_index, field}` with `level` (e.g. `{candle_index: 42, field: "H"}`) to anchor exactly to a candle's OHLC, or `{candle_index, price}` for custom levels. After a view change, get the refreshed map because visible dot indexes may change.
 - Use candlesticks when candle colour, body closes, or wicks matter.
 - Keep the current view if the pattern is clear. Do not change timeframe or chart type without a reason.
 
@@ -21,7 +21,7 @@ Use this workflow whenever you inspect or draw on the live chart. The chart is t
 
 ## 3. Check only what needs exact data
 
-- Use the screenshot to find candidates; use `candle_lookup` to verify exact OHLC facts that the screenshot cannot settle.
+- Use the screenshot to find candidates; use `candle_lookup` to verify exact OHLC facts that the screenshot cannot settle for entry/stop placement, not for drawing anchors.
 - Request the smallest inclusive index range needed, with no more than 20 candles. Do not fetch a full history just to find a visible pattern.
 - Use index 0 as newest. When checking event order, read from larger (older) indexes toward smaller (newer) indexes.
 - For a possible QM, use the line chart first. A candidate is one clear A-top or V-bottom; its exact close is the level. Resolve its `dot_index` to the mapped `candle_index`, then check the newer price path from that candle toward the newest completed candle (`candle_index: 1`). Do not stop after the first nearby swing or recovery. For a V-bottom, find a completed close below the level, then a later completed close back above it. For an A-top, find a completed close above the level, then a later completed close back below it. In newest-first candle indexes, scan older-to-newer by decreasing the index toward 1. Ignore the still-forming candle at index 0. Stop only when both moves are confirmed, or when the scan reaches index 1 without finding them. Do not call the apex an absolute high/low or reject it before that scan is complete. If the screenshot/map leaves an exact crossing unclear, use consecutive `candle_lookup` slices (maximum 20 candles per call) to cover the candidate-to-index-1 path; lookup arguments are candle indexes, never `dot_index`. Mark the original apex with its `dot_index` only after both moves are confirmed.
@@ -33,6 +33,7 @@ Use this workflow whenever you inspect or draw on the live chart. The chart is t
 ## 4. Draw precisely
 
 - Use candle indexes and exact prices from the current coordinate map or verified candle data. Do not estimate data coordinates from pixels.
+- To anchor a drawing exactly to a candle's OHLC (e.g. a swing high or low wick), use `{candle_index, field}` with `level` instead of estimating a price. For custom levels (round numbers, Fibonacci between candles), use two `{candle_index, price}` points.
 - Make drawings readable at the current chart scale. A text label must fit on its line without hiding the level or its anchor. For a labeled horizontal level, aim for roughly five candle spacings of line length when the chart range allows; use the reported pixels-per-candle scale to check that the visible segment is wider than the label plus a little clear line on both sides.
 - For a horizontal level, use two points at the same exact price. Start at the candle/dot that defines it and extend toward the newer/current side when possible. If the anchor is too close to the current candle to get a readable span, use the available real-candle span and keep the short label; do not shift the level's starting point to make it look longer.
 - For a diagonal line, anchor both ends to the intended structural candles/dots and prices. Check that the line follows the visible structure and leaves enough length for its label. Do not add arbitrary endpoints that change the line's meaning; if it is too short to label clearly, zoom in or omit the label.

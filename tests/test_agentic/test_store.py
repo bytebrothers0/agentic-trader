@@ -633,14 +633,12 @@ def test_unknown_trigger_is_rejected(tmp_path):
 # drawings
 # --------------------------------------------------------------------------- #
 
-def _drawing(store, *, timeframe="H4", dtype="line", price=4100.0, t=1732000000, ttl=24.0):
+def _drawing(store, *, timeframe="H4", dtype="line", price=4100.0, t=1732000000):
     from agentic.models import Drawing
     points = [{"time": t, "price": price}, {"time": t + 900, "price": price + 5.0}] if dtype != "text" else [{"time": t, "price": price}]
     return Drawing(
         type=dtype, timeframe=timeframe, points=points,
         text="test ink" if dtype == "text" else "",
-        style={"color": "#2563eb", "width": 2, "dash": True, "ttl_hours": ttl},
-        reason="setup invalidation",
     )
 
 
@@ -651,7 +649,6 @@ def test_add_drawing_round_trips(tmp_path):
     assert drawing.type == "line"
     assert drawing.timeframe == "H4"
     assert drawing.created_at is not None
-    assert drawing.expires_at is not None
     assert len(store.data.drawings) == 1
 
 
@@ -662,13 +659,10 @@ def test_drawing_cap_evicts_oldest(tmp_path):
     assert len(store.data.drawings) == 50
 
 
-def test_drawing_ttl_default_and_cap(tmp_path):
+def test_drawing_defaults_no_expiry(tmp_path):
     store = _store(tmp_path)
     d = store.add_drawing(_drawing(store))
-    assert d.expires_at - d.created_at == timedelta(hours=24.0)
-    with pytest.raises(StoreError) as exc:
-        store.add_drawing(_drawing(store, ttl=200.0))
-    assert exc.value.reason == "ttl_beyond_max"
+    assert d.expires_at is None
 
 
 def test_drawing_dedupes_within_5_minutes(tmp_path):
@@ -704,6 +698,6 @@ def test_clear_drawings(tmp_path):
 
 def test_open_drawings_excludes_expired(tmp_path):
     store = _store(tmp_path)
-    store.add_drawing(_drawing(store, ttl=0.01, price=4100.0))
-    store._clock.now = store._clock() + timedelta(hours=1)
-    assert len(store.open_drawings()) == 0
+    store.add_drawing(_drawing(store, price=4100.0))
+    store.add_drawing(_drawing(store, price=4200.0))
+    assert len(store.open_drawings()) == 2

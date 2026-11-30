@@ -523,45 +523,31 @@ def make_transport(config: AgentConfig) -> Transport:
 def _mock_script(config: AgentConfig) -> List[AgentReply]:
     """The deterministic, zero-spend script a mock turn replays.
 
-    Follow the same sequential single-timeframe perception, render, liquidity
-    lookup and watch-or-proposal workflow as live strategy turns, then write
-    the thesis.
+    Follow the same sequential single-timeframe perception, render workflow as
+    live strategy turns, then write the thesis.
     :func:`_mock_agent` replays this zero-spend sequence once per turn.
     """
     timeframe = str(config.timeframe or "M15")
     round_one = AgentReply(tool_calls=[ToolCall(
         call_id="mock-set-view",
-        name="set_view",
+        name="chart_control",
         arguments={
+            "action": "config",
             "timeframe": "W1",
-            "families": ["liquidity", "bos", "ob"],
             "bars": min(180, max(20, int(config.bars or 50))),
         },
     )])
     round_two = AgentReply(tool_calls=[ToolCall(call_id="mock-render", name="render")])
     round_three = AgentReply(tool_calls=[ToolCall(
-        call_id="mock-set-d1", name="set_view",
-        arguments={"timeframe": "D1", "families": ["liquidity", "bos", "ob"]},
+        call_id="mock-set-d1", name="chart_control",
+        arguments={"action": "config", "timeframe": "D1"},
     )])
     round_four = AgentReply(tool_calls=[ToolCall(call_id="mock-render-d1", name="render")])
     round_five = AgentReply(tool_calls=[ToolCall(
-        call_id="mock-set-h4", name="set_view",
-        arguments={"timeframe": "H4", "families": ["liquidity", "bos", "ob"]},
+        call_id="mock-set-h4", name="chart_control",
+        arguments={"action": "config", "timeframe": "H4"},
     )])
     round_six = AgentReply(tool_calls=[ToolCall(call_id="mock-render-h4", name="render")])
-    round_seven = AgentReply(tool_calls=[ToolCall(
-        call_id="mock-liquidity-lookup", name="level_lookup", arguments={"family": "liquidity"}
-    )])
-    round_eight = AgentReply(tool_calls=[ToolCall(
-        call_id="mock-add-watch",
-        name="add_watch",
-        arguments={
-            "condition": "bos_forms",
-            "params": {"timeframe": timeframe, "direction": "bullish"},
-            "ttl_hours": 12.0,
-            "reason": "wait for structure confirmation before proposing a trade",
-        },
-    )])
     round_nine = AgentReply(
         output={
             "thesis": {
@@ -586,7 +572,7 @@ def _mock_script(config: AgentConfig) -> List[AgentReply]:
         cost_usd=0.0,
     )
     return [round_one, round_two, round_three, round_four, round_five,
-            round_six, round_seven, round_eight, round_nine]
+            round_six, round_nine]
 
 
 def _mock_agent(config: AgentConfig) -> ScriptedAgent:
@@ -1364,8 +1350,6 @@ class AgentService:
             "tool_calls": outcome.tool_calls,
             "analysis_status": output.get("analysis_status", "complete" if outcome.ok else "incomplete"),
             "proposals": proposals,
-            "pins": names.count("add_pin"),
-            "watches": names.count("add_watch"),
             "workflow_missing": list(output.get("workflow_missing") or []),
         }
 

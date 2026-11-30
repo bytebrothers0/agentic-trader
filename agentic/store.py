@@ -616,12 +616,6 @@ class ContextStore:
             except (TypeError, ValueError):
                 raise StoreError("invalid_point", "point time and price must be finite numbers")
 
-        ttl = float((drawing.style or {}).get("ttl_hours", 24.0) or 24.0)
-        if ttl <= 0:
-            raise StoreError("invalid_ttl", "ttl_hours must be > 0")
-        if ttl > 168.0:
-            raise StoreError("ttl_beyond_max", "ttl_hours 168h cap exceeded")
-
         # Dedupe: identical drawing created within 5 minutes is a no-op.
         key = self._drawing_idempotency_key(drawing)
         cutoff = now - timedelta(minutes=5)
@@ -640,11 +634,8 @@ class ContextStore:
             timeframe=drawing.timeframe,
             points=dict(drawing.points) if isinstance(drawing.points, dict) else list(drawing.points),
             text=str(drawing.text or ""),
-            style=dict(drawing.style or {}),
             created_at=now,
-            expires_at=now + timedelta(hours=ttl),
             source="agent",
-            reason=str(drawing.reason or ""),
         )
         self.data.drawings.append(created)
         self._touch()

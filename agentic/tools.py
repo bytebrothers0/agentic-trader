@@ -75,15 +75,8 @@ from agentic.store import (
 # --------------------------------------------------------------------------- #
 
 TOOL_NAMES: Tuple[str, ...] = (
-    "set_view",
     "render",
-    "level_lookup",
     "candle_lookup",
-    "add_pin",
-    "release_pin",
-    "add_watch",
-    "cancel_watch",
-    "list_subscriptions",
     "set_thesis",
     "add_note",
     "propose_trade",
@@ -98,20 +91,11 @@ TOOL_NAMES: Tuple[str, ...] = (
 MAX_FAMILIES_PER_IMAGE = 3
 
 TOOL_DESCRIPTIONS: Dict[str, str] = {
-    "set_view": "Change chart symbol, timeframe, chart type, candle count, historical offset, "
-                "and supported display settings. Unknown dials are refused.",
     "render": "Re-render the store's view + pins after a change; returns image_path, "
               "render_id and manifest.",
-    "level_lookup": "Find exact facts for a chart tag, existing level_key, or price neighbourhood. "
-                    "This is the only source of a level price you may state.",
     "candle_lookup": "Return exact OHLC for an inclusive candle_index range. This always indexes candles, never "
                      "line-chart dots: use from_candle_index/to_candle_index, where 0 is the newest candle and larger "
                      "indexes are older. Request at most 20 candles. Dot indexes are only for visible line-chart drawing anchors.",
-    "add_pin": "Hold an existing level across timeframes by its level_key.",
-    "release_pin": "Release a pin by subscription_id or level_key.",
-    "add_watch": "Defer observation to a time window: arm an available condition with an expiry.",
-    "cancel_watch": "Cancel a watch by subscription_id.",
-    "list_subscriptions": "Every open pin and watch with its state and time remaining.",
     "set_thesis": "Write the durable read: bias, storyline, levels_of_interest, "
                   "invalidation, confidence.",
     "add_note": "Append a note to this turn's durable note buffer.",
@@ -122,16 +106,14 @@ TOOL_DESCRIPTIONS: Dict[str, str] = {
                      "factors above 1 zoom in and below 1 zoom out. Use `fit_region` with inclusive candle-index "
                      "and price bounds plus context/padding to frame an area, or `reset_view` to restore the "
                      "timeframe default. Each action returns a fresh screenshot and coordinate_map. The view_id "
-                     "stays the same for cursor and drawing actions; it changes after zoom, fit, reset, or set_view. "
+                     "stays the same for cursor and drawing actions; it changes after zoom, fit, reset, or config. "
                      "On a stale_view_id error, call observe and use its returned map before retrying. "
                      "Do not use pixel paths to scale axes.",
     "draw_line": "Draw a thin black line (diagonal trendline or horizontal level) on the chart. "
-                 "Give timeframe + two points {time, price}; style {color, width, dash, alpha, fontSize}; "
-                 "optional text label and reason. Coordinates are exact data coordinates — "
-                 "use level_lookup for prices and candle_lookup for timestamps.",
+                 "Give timeframe + two {candle_index, price} points; optional text label. "
+                 "Coordinates are exact data coordinates — use candle_lookup for timestamps.",
     "draw_box": "Draw a thin black outlined zone box with faint fill (two opposite corners "
-                "{time, price} each). Optional text is shown on the box; style {color, width, dash, alpha, fontSize}; "
-                "optional reason.",
+                "{candle_index, price} each). Optional text is shown on the box.",
     "remove_drawing": "Remove a drawing by drawing_id.",
     "set_drawing_lock": "Lock or unlock one drawing by drawing_id, or all drawings by setting all=true. A locked drawing remains visible on every timeframe; it does not change its geometry.",
     "clear_drawings": "Remove all agent drawings for the symbol.",
@@ -147,8 +129,13 @@ TOOL_SCHEMAS: Dict[str, Dict[str, Any]] = {
     "chart_control": {
         "type": "object",
         "properties": {
-            "action": {"type": "string", "enum": ["observe", "move", "move_to", "zoom_at_point", "fit_region", "reset_view"]},
+            "action": {"type": "string", "enum": ["observe", "config", "move", "move_to", "zoom_at_point", "fit_region", "reset_view"]},
             "view_id": {"type": "string", "description": "Current chart view ID; omit for observe. Changes only when timeframe, data window, or scale changes."},
+            "symbol": {"type": "string", "description": "Broker symbol, e.g. XAUUSDm."},
+            "timeframe": {"type": "string", "description": "e.g. M15, H2, D1."},
+            "chart_type": {"type": "string", "enum": ["candles", "line"], "description": "Choose candles or a close-price line."},
+            "bars": {"type": "integer", "minimum": MIN_BARS, "maximum": MAX_BARS, "description": "Number of candles to load."},
+            "offset": {"type": "integer", "minimum": 0, "maximum": MAX_OFFSET, "description": "Bars to skip back from the newest."},
             "index": {
                 "type": "integer", "minimum": 0,
                 "description": "Candle index from the current coordinate_map: 0 is newest/rightmost; older candles increase toward the left.",
@@ -178,54 +165,7 @@ TOOL_SCHEMAS: Dict[str, Dict[str, Any]] = {
         "required": ["action"],
         "additionalProperties": False,
     },
-    "set_view": {
-        "type": "object",
-        "properties": {
-            "symbol": {"type": "string"},
-            "timeframe": {"type": "string", "description": "e.g. M15, H2, D1"},
-            "chart_type": {
-                "type": "string", "enum": ["candles", "line"],
-                "description": "Choose candles or a close-price line. Line mode marks confirmed close turning points; the returned line_chart map gives each visible dot a dot_index, candle_index, exact close/price, time, and turn_type.",
-            },
-            "families": {
-                "type": "array",
-                "items": {
-                    "type": "string",
-                    "enum": [
-                        "crt", "ts", "bos", "fvg", "ifvg", "ob",
-                        "liquidity", "sr", "qm", "idm", "trendline",
-                        "ocl", "apex",
-                    ],
-                },
-                "description": "Show at most 3 distinct indicator families per image. If you need more, call set_view with the next focused group and render it sequentially. [] means a plain price chart in the selected chart_type.",
-            },
-            "status_filter": {
-                "type": "string",
-                "enum": ["default", "all", "live"],
-                "description": "'all' (the default; includes dead history), 'live' "
-                               "(strictly fresh/unmitigated/unbroken everywhere), "
-                               "'default' (hide dead TS/CRT/QM only)",
-            },
-            "bars": {"type": "integer", "minimum": MIN_BARS, "maximum": MAX_BARS},
-            "offset": {"type": "integer", "minimum": 0, "maximum": MAX_OFFSET},
-            "show_tags": {"type": "boolean"},
-            "annotations": {"type": "array", "items": {"type": "object"}},
-        },
-        "additionalProperties": False,
-    },
     "render": {"type": "object", "properties": {}, "additionalProperties": False},
-    "level_lookup": {
-        "type": "object",
-        "properties": {
-            "tag": {"type": "string", "description": "a tag from the last manifest"},
-            "level_key": {"type": "string"},
-            "family": {"type": "string"},
-            "timeframe": {"type": "string"},
-            "near_price": {"type": "number"},
-            "radius": {"type": "number"},
-        },
-        "additionalProperties": False,
-    },
     "candle_lookup": {
         "type": "object",
         "properties": {
@@ -236,53 +176,6 @@ TOOL_SCHEMAS: Dict[str, Dict[str, Any]] = {
                           "description": "Inclusive end candle_index; larger values are older candles. Select at most 20 candles total."},
         },
         "required": ["timeframe", "from_candle_index", "to_candle_index"],
-        "additionalProperties": False,
-    },
-    "add_pin": {
-        "type": "object",
-        "properties": {
-            "level_key": {"type": "string"},
-            "family": {"type": "string"},
-            "price": {"type": "number"},
-            "timeframe": {"type": "string"},
-            "direction": {"type": "string"},
-            "tolerance": {"type": "number"},
-            "ttl_hours": {"type": "number"},
-            "reason": {"type": "string"},
-            "note": {"type": "string"},
-        },
-        "additionalProperties": False,
-    },
-    "release_pin": {
-        "type": "object",
-        "properties": {
-            "subscription_id": {"type": "string"},
-            "level_key": {"type": "string"},
-        },
-        "additionalProperties": False,
-    },
-    "add_watch": {
-        "type": "object",
-        "properties": {
-            "condition": {"type": "string", "enum": list(ALL_CONDITIONS)},
-            "params": {"type": "object"},
-            "ttl_hours": {"type": "number"},
-            "one_shot": {"type": "boolean"},
-            "wake_on_expiry": {"type": "boolean"},
-            "reason": {"type": "string"},
-        },
-        "required": ["condition"],
-        "additionalProperties": False,
-    },
-    "cancel_watch": {
-        "type": "object",
-        "properties": {"subscription_id": {"type": "string"}},
-        "required": ["subscription_id"],
-        "additionalProperties": False,
-    },
-    "list_subscriptions": {
-        "type": "object",
-        "properties": {},
         "additionalProperties": False,
     },
     "set_thesis": {
@@ -326,27 +219,15 @@ TOOL_SCHEMAS: Dict[str, Dict[str, Any]] = {
                 "items": {
                     "type": "object",
                     "properties": {
-                        "time": {"type": "number", "description": "Unix timestamp"},
-                        "price": {"type": "number"},
+                        "candle_index": {"type": "integer", "minimum": 0, "description": "Candle index from the coordinate_map (0 = newest)"},
+                        "price": {"type": "number", "description": "Exact price at that candle"},
                     },
-                    "required": ["time", "price"],
+                    "required": ["candle_index", "price"],
                 },
                 "minItems": 2,
                 "maxItems": 2,
             },
-            "style": {
-                "type": "object",
-                "properties": {
-                    "color": {"type": "string"},
-                    "width": {"type": "number"},
-                    "dash": {"type": "boolean"},
-                    "alpha": {"type": "number", "minimum": 0, "maximum": 1},
-                    "fontSize": {"type": "number", "minimum": 1},
-                },
-            },
             "text": {"type": "string"},
-            "reason": {"type": "string"},
-            "ttl_hours": {"type": "number"},
         },
         "required": ["timeframe", "points"],
         "additionalProperties": False,
@@ -360,27 +241,15 @@ TOOL_SCHEMAS: Dict[str, Dict[str, Any]] = {
                 "items": {
                     "type": "object",
                     "properties": {
-                        "time": {"type": "number", "description": "Unix timestamp"},
-                        "price": {"type": "number"},
+                        "candle_index": {"type": "integer", "minimum": 0, "description": "Candle index from the coordinate_map (0 = newest)"},
+                        "price": {"type": "number", "description": "Exact price at that candle"},
                     },
-                    "required": ["time", "price"],
+                    "required": ["candle_index", "price"],
                 },
                 "minItems": 2,
                 "maxItems": 2,
             },
-            "style": {
-                "type": "object",
-                "properties": {
-                    "color": {"type": "string"},
-                    "width": {"type": "number"},
-                    "dash": {"type": "boolean"},
-                    "alpha": {"type": "number", "minimum": 0, "maximum": 1},
-                    "fontSize": {"type": "number", "minimum": 1},
-                },
-            },
             "text": {"type": "string"},
-            "reason": {"type": "string"},
-            "ttl_hours": {"type": "number"},
         },
         "required": ["timeframe", "points"],
         "additionalProperties": False,
@@ -407,10 +276,6 @@ TOOL_SCHEMAS: Dict[str, Dict[str, Any]] = {
         "additionalProperties": False,
     },
 }
-
-#: The pin query keys a flat ``add_pin`` call may carry.
-_PIN_QUERY_KEYS = ("level_key", "family", "price", "timeframe", "direction", "tolerance")
-
 
 def _utcnow() -> datetime:
     return datetime.now(timezone.utc)
@@ -896,13 +761,6 @@ class ToolRegistry:
         """The tool definitions handed to the model."""
         out: List[Dict[str, Any]] = []
         for name in TOOL_NAMES:
-            # Persistent level pins belong to the autonomous analysis workflow,
-            # not interactive chart drawing. Keeping them out of live chat avoids
-            # the old malformed add_pin calls from contaminating drawing turns.
-            if self._chart_action is not None and name in ("add_pin", "release_pin"):
-                continue
-            if name == "set_drawing_lock" and self._chart_action is None:
-                continue
             # A disabled drawing tool is never offered to the model and never
             # dispatchable — the settings tab's knob is authoritative.
             if (
@@ -911,71 +769,14 @@ class ToolRegistry:
                 and name not in self._enabled_drawing_tools
             ):
                 continue
-            if name == "chart_control" and self._chart_action is None:
+            if name == "chart_control":
+                pass  # chart_control config works without a live chart connection
+            elif name == "chart_control" and self._chart_action is None:
                 continue
             params = TOOL_SCHEMAS.get(name, DEFAULT_TOOL_PARAMETERS)
             if name in ("draw_line", "draw_box") and self._chart_action is not None:
                 params = self._screen_drawing_schema(name)
             description = TOOL_DESCRIPTIONS.get(name, "")
-            if self._enabled_families is not None:
-                if name == "add_watch":
-                    import copy
-                    params = copy.deepcopy(params)
-                    conditions = params.get("properties", {}).get("condition", {})
-                    if self._enabled_families:
-                        available = set(self._enabled_families)
-                        family_conditions = {
-                            "level_forms": set(KNOWN_FAMILIES),
-                            "level_touched": set(KNOWN_FAMILIES),
-                            "level_swept": set(KNOWN_FAMILIES),
-                            "level_broken": set(KNOWN_FAMILIES),
-                            "level_filled": {"fvg", "ifvg", "ob"},
-                            "bos_forms": {"bos"},
-                            "choch_forms": {"bos"},
-                            "idm_swept": {"idm"},
-                        }
-                        general = {
-                            "price_crosses", "price_enters_zone", "range_expands",
-                            "session_opens", "session_closes", "time_reached",
-                        }
-                        conditions["enum"] = [
-                            condition for condition in conditions.get("enum", [])
-                            if condition in general or available.intersection(
-                                family_conditions.get(condition, set())
-                            )
-                        ]
-                    else:
-                        conditions["enum"] = [
-                            condition for condition in conditions.get("enum", [])
-                            if condition in {
-                                "price_crosses", "price_enters_zone", "range_expands",
-                                "session_opens", "session_closes", "time_reached",
-                            }
-                        ]
-                if name == "set_view":
-                    if self._enabled_families:
-                        params = self._schema_with_family_enum(params)
-                        description += (
-                            " Use up to three enabled chart families per image; "
-                            "request additional enabled families in focused views."
-                        )
-                    else:
-                        params = self._schema_without_properties(
-                            params, ("families", "status_filter"),
-                        )
-                        description = (
-                            "Change chart symbol, timeframe, chart type, candle count, "
-                            "historical offset, and supported display settings."
-                        )
-                elif name in {"level_lookup", "add_pin"}:
-                    if self._enabled_families:
-                        params = self._schema_with_family_selector(params, "family")
-                        if name == "level_lookup":
-                            description += " Enabled chart families can also be queried."
-                        else:
-                            description += " A level may also be pinned by enabled family, price, and timeframe."
-                    else:
-                        params = self._schema_without_properties(params, ("family",))
             if name in ("draw_line", "draw_box") and self._chart_action is not None:
                 description = self._screen_drawing_description(name)
             out.append(
@@ -1173,11 +974,6 @@ class ToolRegistry:
         if name not in TOOL_SCHEMAS:
             return ToolResult(
                 call_id=call.call_id, name=name, ok=False, error=f"unknown_tool: {name!r}"
-            )
-        if self._chart_action is not None and name in ("add_pin", "release_pin"):
-            return ToolResult(
-                call_id=call.call_id, name=name, ok=False,
-                error="tool_unavailable: level pins are not part of interactive chart drawing; use set_drawing_lock",
             )
         try:
             result = self._dispatch(name, dict(call.arguments or {}))
@@ -1437,8 +1233,13 @@ class ToolRegistry:
             raise StoreError("invalid_range", "candle_lookup needs 0 <= from_candle_index <= to_candle_index")
         if to_index - from_index + 1 > 20:
             raise StoreError("range_too_large", "candle_lookup returns at most 20 candles per call")
+        # Request only as many bars as the asked index range needs (0=newest,
+        # so index ``to_index`` requires ``to_index + 1`` bars). Requesting
+        # MAX_BARS unconditionally fails when the feed holds fewer bars than
+        # that — e.g. MT5 serving only 102 MN1 bars while 180 were asked.
+        needed_bars = to_index + 1
         bars = self._feed.bars(
-            self._store.data.symbol, timeframe, bars=MAX_BARS, offset=0,
+            self._store.data.symbol, timeframe, bars=needed_bars, offset=0,
         )
         if not len(bars):
             return {
@@ -1477,94 +1278,6 @@ class ToolRegistry:
             "candles": candles,
         }
 
-    def _tool_add_pin(self, args: Dict[str, Any]) -> Dict[str, Any]:
-        # The flat schema (no nested ``params``): the query keys sit at the top.
-        self._ensure_enabled_family_queries([str(args["family"]) ] if args.get("family") else [])
-        params = {key: args[key] for key in _PIN_QUERY_KEYS if args.get(key) is not None}
-        if not params:
-            raise StoreError("missing_params", "add_pin needs a level_key or family+price")
-        reason = str(args.get("reason", "") or "")
-        note = str(args.get("note", "") or "")
-        ttl = args.get("ttl_hours")
-        sub, created = self._store.add_subscription(
-            kind=SubscriptionKind.PIN.value,
-            params=params,
-            reason=reason,
-            note=note,
-            ttl_hours=float(ttl) if ttl is not None else None,
-            now=self._now_utc(),
-        )
-        return {"subscription": _sub_dict(sub), "created": created}
-
-    def _tool_release_pin(self, args: Dict[str, Any]) -> Dict[str, Any]:
-        sub_id = args.get("subscription_id")
-        if not sub_id:
-            level_key = args.get("level_key")
-            if not level_key:
-                raise StoreError("missing_params", "release_pin needs subscription_id or level_key")
-            match = next(
-                (
-                    s
-                    for s in self._store.open_subscriptions(SubscriptionKind.PIN)
-                    if s.level_key == str(level_key)
-                    or (s.params or {}).get("level_key") == str(level_key)
-                ),
-                None,
-            )
-            if match is None:
-                raise StoreError("not_found", f"no open pin for level_key {level_key!r}")
-            sub_id = match.id
-        released = self._store.release_subscription(str(sub_id))
-        return {"subscription": _sub_dict(released)}
-
-    def _tool_add_watch(self, args: Dict[str, Any]) -> Dict[str, Any]:
-        condition = args.get("condition")
-        if not condition:
-            raise StoreError("missing_params", "add_watch needs a condition")
-        if self._enabled_families is not None:
-            condition_family = {
-                "level_forms": set(KNOWN_FAMILIES),
-                "level_touched": set(KNOWN_FAMILIES),
-                "level_swept": set(KNOWN_FAMILIES),
-                "level_broken": set(KNOWN_FAMILIES),
-                "level_filled": {"fvg", "ifvg", "ob"},
-                "bos_forms": {"bos"},
-                "choch_forms": {"bos"},
-                "idm_swept": {"idm"},
-            }.get(str(condition))
-            if condition_family and not set(self._enabled_families).intersection(condition_family):
-                raise StoreError(
-                    "condition_unavailable",
-                    "That watch condition is not available under the current settings.",
-                )
-        ttl = args.get("ttl_hours")
-        sub, created = self._store.add_subscription(
-            kind=SubscriptionKind.WATCH.value,
-            condition=str(condition),
-            params=dict(args.get("params") or {}),
-            ttl_hours=float(ttl) if ttl is not None else None,
-            one_shot=bool(args.get("one_shot", True)),
-            wake_on_expiry=bool(args.get("wake_on_expiry", False)),
-            reason=str(args.get("reason", "") or ""),
-            now=self._now_utc(),
-        )
-        return {"subscription": _sub_dict(sub), "created": created}
-
-    def _tool_cancel_watch(self, args: Dict[str, Any]) -> Dict[str, Any]:
-        sub_id = args.get("subscription_id")
-        if not sub_id:
-            raise StoreError("missing_params", "cancel_watch needs a subscription_id")
-        released = self._store.release_subscription(str(sub_id))
-        return {"subscription": _sub_dict(released)}
-
-    def _tool_list_subscriptions(self, args: Dict[str, Any]) -> Dict[str, Any]:
-        now = self._now_utc()
-        subs = [
-            _sub_dict(sub, now=now)
-            for sub in self._store.open_subscriptions()
-        ]
-        return {"count": len(subs), "subscriptions": subs}
-
     def _tool_set_thesis(self, args: Dict[str, Any]) -> Dict[str, Any]:
         thesis = self._store.set_thesis(**args, now=self._now_utc())
         return thesis.to_dict()
@@ -1593,15 +1306,34 @@ class ToolRegistry:
 
     def _tool_chart_control(self, args: Dict[str, Any]) -> Dict[str, Any]:
         action = str(args.get("action") or "")
-        if action not in {"observe", "move", "move_to", "zoom_at_point", "fit_region", "reset_view"}:
+        if action not in {"observe", "config", "move", "move_to", "zoom_at_point", "fit_region", "reset_view"}:
             raise StoreError("invalid_chart_action", "unsupported chart action")
         # Prefer the latest acknowledged browser revision when the model repeats
         # an older screenshot id after a view or scale action.
         view_id = str(self._initial_chart_view_id or args.get("view_id") or "")
-        if not view_id:
+        if action not in ("observe", "config") and not view_id:
             raise StoreError("missing_view_id", "chart action needs the current view_id")
-        if action != "observe" and not args.get("view_id"):
-            raise StoreError("missing_view_id", "chart action needs the current view_id")
+        if action == "config":
+            view = self._store.set_view(
+                symbol=args.get("symbol"),
+                timeframe=args.get("timeframe"),
+                chart_type=args.get("chart_type"),
+                bars=args.get("bars"),
+                offset=args.get("offset"),
+                annotations=args.get("annotations"),
+            )
+            self.reset_snapshots()
+            result = view.to_dict()
+            if self._chart_action is not None:
+                browser_view = self._request_chart_action({
+                    "operation": "set_view",
+                    "view_id": self._initial_chart_view_id,
+                    "payload": {"view": result},
+                })
+                result["view_id"] = browser_view.get("view_id", self._initial_chart_view_id)
+                if browser_view.get("image_path"):
+                    result["image_path"] = browser_view["image_path"]
+            return result
         path = args.get("path") or []
         if action == "move" and len(path) != 1:
             raise StoreError("invalid_chart_path", "move needs one x,y point")
@@ -1687,8 +1419,6 @@ class ToolRegistry:
                 points = list(pending["points"])
                 timeframe = pending["timeframe"]
                 text = pending["text"]
-                style = dict(pending["style"])
-                reason = pending["reason"]
                 self._pending_drawing = None
             elif confirm is False and preview_id and not args.get("points"):
                 if not pending or pending.get("preview_id") != preview_id:
@@ -1799,11 +1529,7 @@ class ToolRegistry:
                 if pending and preview_id and pending.get("preview_id") != preview_id:
                     raise StoreError("unknown_preview", "adjustment preview_id is no longer active")
                 text = str(args.get("text") or (pending or {}).get("text") or "")
-                style = dict(args.get("style") or (pending or {}).get("style") or {})
-                reason = str(args.get("reason") or (pending or {}).get("reason") or "")
                 ttl_hours = args.get("ttl_hours")
-                if ttl_hours is not None:
-                    style["ttl_hours"] = float(ttl_hours)
                 # The server owns preview IDs. Ignore a model-invented ID on a
                 # first preview, while requiring the real ID for adjustments.
                 preview_id = (pending.get("preview_id") if pending else "") or uuid.uuid4().hex[:12]
@@ -1812,7 +1538,7 @@ class ToolRegistry:
                     "view_id": view_id,
                     "payload": {
                         **({"level": level_payload, "end_index": end_index} if level_payload is not None else {"points": points}),
-                        "preview_id": preview_id, "text": text, "style": style,
+                        "preview_id": preview_id, "text": text,
                     },
                 })
                 resolved = preview.get("resolved_points") or []
@@ -1833,7 +1559,7 @@ class ToolRegistry:
                     "preview_id": preview_id, "type": dtype,
                     "view_id": preview.get("view_id"),
                     "timeframe": preview.get("timeframe") or self._store.data.view.timeframe,
-                    "points": canonical_points, "text": text, "style": style, "reason": reason,
+                    "points": canonical_points, "text": text,
                 }
                 return {
                     "preview_id": preview_id, "pending_confirmation": True,
@@ -1846,19 +1572,12 @@ class ToolRegistry:
             timeframe = args.get("timeframe")
             points = args.get("points") or []
             text = str(args.get("text") or "")
-            style = dict(args.get("style") or {})
-            reason = str(args.get("reason") or "")
-            ttl_hours = args.get("ttl_hours")
-            if ttl_hours is not None:
-                style["ttl_hours"] = float(ttl_hours)
 
         drawing = Drawing(
             type=dtype,
             timeframe=str(timeframe),
             points=points,
             text=text,
-            style=style,
-            reason=reason,
         )
         created = self._store.add_drawing(drawing, now=self._now_utc())
         return {
