@@ -1181,6 +1181,42 @@ def test_interactive_draw_rejects_confirmation_from_a_stale_view(tmp_path):
     assert not store.data.drawings
 
 
+def test_draw_line_with_dot_index_rejected_on_candlestick_chart(tmp_path):
+    clock = FakeClock(at(6, 0))
+    store = _store(tmp_path, clock)
+    actions = []
+
+    def chart_action(action):
+        actions.append(action)
+        return {
+            "ok": True, "view_id": "preview-view",
+            "result": {
+                "preview_id": "preview-1",
+                "coordinate_map": {"view_id": "preview-view", "chart_type": "candles"},
+            },
+        }
+
+    registry = ToolRegistry(
+        store, _stub_with_fvg().build(), _renderer(tmp_path, clock),
+        clock=clock, chart_action=chart_action, chart_view_id="start-view",
+    )
+
+    # Prime the coordinate_map with a candlestick chart_type so validation can run.
+    observed = registry.execute(ToolCall(name="chart_control", arguments={
+        "action": "observe", "timeframe": "H4", "chart_type": "candles",
+    }))
+    current_view_id = observed.result["view_id"]
+
+    result = registry.execute(ToolCall(name="draw_line", arguments={
+        "view_id": current_view_id, "level": {"dot_index": 1},
+        "end_candle_index": 0, "text": "S",
+    }))
+
+    assert not result.ok
+    assert "dot_index" in result.error
+    assert not store.data.drawings
+
+
 def test_chart_action_broker_returns_the_new_browser_view_id():
     broker = ChartActionBroker()
 

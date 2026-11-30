@@ -849,11 +849,19 @@ document.addEventListener("DOMContentLoaded", () => {
       };
       // A short time-based animation adapts to the display refresh rate and
       // keeps the live chart responsive while the stroke follows the cursor.
+      // A hard cap guarantees the drawing preview never hangs forever if
+      // requestAnimationFrame stops firing (tab hidden, page refreshing).
       const durationMs = 200;
+      const maxDurationMs = 5000;
       const startedAt = performance.now();
       paint(0);
       while (true) {
-        const timestamp = await new Promise(resolve => requestAnimationFrame(resolve));
+        const deadline = Math.max(0, startedAt + maxDurationMs - performance.now());
+        const timestamp = await new Promise(resolve => {
+          const timer = setTimeout(() => resolve(null), deadline);
+          const raf = requestAnimationFrame(ts => { clearTimeout(timer); resolve(ts); });
+        });
+        if (timestamp === null) break;
         const progress = Math.min(1, Math.max(0, (timestamp - startedAt) / durationMs));
         const eased = 1 - Math.pow(1 - progress, 3);
         paint(eased);
@@ -864,8 +872,14 @@ document.addEventListener("DOMContentLoaded", () => {
     const animateRange = async (from, to, setRange) => {
       const startedAt = performance.now();
       const durationMs = 180;
+      const maxDurationMs = 5000;
       while (true) {
-        const timestamp = await new Promise(resolve => requestAnimationFrame(resolve));
+        const deadline = Math.max(0, startedAt + maxDurationMs - performance.now());
+        const timestamp = await new Promise(resolve => {
+          const timer = setTimeout(() => resolve(null), deadline);
+          const raf = requestAnimationFrame(ts => { clearTimeout(timer); resolve(ts); });
+        });
+        if (timestamp === null) break;
         const progress = Math.min(1, Math.max(0, (timestamp - startedAt) / durationMs));
         const eased = 1 - Math.pow(1 - progress, 3);
         setRange({
@@ -896,8 +910,14 @@ document.addEventListener("DOMContentLoaded", () => {
       hideAgentCrosshair();
       const startedAt = performance.now();
       const durationMs = 180;
+      const maxDurationMs = 5000;
       while (true) {
-        const timestamp = await new Promise(resolve => requestAnimationFrame(resolve));
+        const deadline = Math.max(0, startedAt + maxDurationMs - performance.now());
+        const timestamp = await new Promise(resolve => {
+          const timer = setTimeout(() => resolve(null), deadline);
+          const raf = requestAnimationFrame(ts => { clearTimeout(timer); resolve(ts); });
+        });
+        if (timestamp === null) break;
         const progress = Math.min(1, Math.max(0, (timestamp - startedAt) / durationMs));
         const eased = 1 - Math.pow(1 - progress, 3);
         const nextX = {
@@ -950,8 +970,9 @@ document.addEventListener("DOMContentLoaded", () => {
           const r = el.getBoundingClientRect();
           if (!r.width || !r.height || getComputedStyle(el).display === "none") continue;
           const x = (r.left - root.left) / (root.width / out.width), y = (r.top - root.top) / (root.height / out.height);
-          if (el.classList.contains("agent-box-fill")) { ctx.fillStyle = getComputedStyle(el).backgroundColor; ctx.fillRect(x,y,r.width/(root.width/out.width),r.height/(root.height/out.height)); }
-          else { const cs = getComputedStyle(el); ctx.font = `${cs.fontWeight} ${parseFloat(cs.fontSize) * out.width / root.width}px ${cs.fontFamily}`; ctx.fillStyle = cs.color; ctx.textBaseline = "middle"; ctx.fillText(el.textContent || "", x, y + r.height * out.height / root.height / 2); }
+          const hasBg = el.classList.contains("agent-box-fill") || el.classList.contains("agent-line-text") || el.classList.contains("agent-box-text");
+          if (hasBg) { ctx.fillStyle = getComputedStyle(el).backgroundColor; ctx.fillRect(x,y,r.width/(root.width/out.width),r.height/(root.height/out.height)); }
+          if (!el.classList.contains("agent-box-fill")) { const cs = getComputedStyle(el); ctx.font = `${cs.fontWeight} ${parseFloat(cs.fontSize) * out.width / root.width}px ${cs.fontFamily}`; ctx.fillStyle = cs.color; ctx.textBaseline = "middle"; ctx.fillText(el.textContent || "", x, y + r.height * out.height / root.height / 2); }
         }
       }
       return out.toDataURL("image/png").split(",")[1];
@@ -969,7 +990,7 @@ document.addEventListener("DOMContentLoaded", () => {
           result.screenshot_base64 = await chartScreenshot();
           return { ok: false, error: "stale chart view; use this current screenshot and view_id", result, view_id: oldViewId };
         }
-        if (["zoom_at_point", "fit_region", "reset_view", "set_view"].includes(operation)) {
+        if (["zoom_at_point", "fit_region", "reset_view", "set_view", "observe"].includes(operation)) {
           newViewId = nextViewId();
         }
         const payload = event.payload || {}, path = payload.path || [];
