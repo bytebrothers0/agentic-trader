@@ -973,6 +973,23 @@ document.addEventListener("DOMContentLoaded", () => {
           newViewId = nextViewId();
         }
         const payload = event.payload || {}, path = payload.path || [];
+        const requestedTimeframe = String(payload.timeframe || "").toUpperCase();
+        if (requestedTimeframe && requestedTimeframe !== state.timeframe) {
+          state.timeframe = requestedTimeframe;
+          if (isAgenticPage && window.__agentDashboardState) window.__agentDashboardState.timeframe = requestedTimeframe;
+          tfButtons.forEach(button => button.classList.toggle("active", button.dataset.tf === requestedTimeframe));
+          const activeButton = Array.from(tfButtons).find(button => button.dataset.tf === requestedTimeframe);
+          if (tfMoreBtn && tfDropdownMenu) {
+            const inMenu = activeButton && activeButton.closest("#tfDropdownMenu");
+            tfMoreBtn.textContent = inMenu ? `${activeButton.textContent.trim()} ▾` : "More ▾";
+            tfMoreBtn.classList.toggle("active", !!inMenu);
+            tfDropdownMenu.classList.remove("open");
+          }
+          const chartContextLabel = document.getElementById("chartContext");
+          if (chartContextLabel) chartContextLabel.textContent = `${state.symbol} • ${state.timeframe}`;
+          newViewId = nextViewId();
+          await refreshData();
+        }
         if (operation === "move_to") {
           const anchor = resolveDataAnchor(payload);
           await animateCrosshair(agentCrosshairPixel || anchor.pixel, anchor.pixel);

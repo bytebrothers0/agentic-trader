@@ -1346,6 +1346,8 @@ class ToolRegistry:
             if index < 0 or not math.isfinite(price):
                 raise StoreError("invalid_chart_anchor", "move_to needs a nonnegative index and finite price")
         payload = {"path": path}
+        if action == "observe":
+            payload["timeframe"] = str(args.get("timeframe") or self._store.data.view.timeframe)
         if action == "move_to":
             payload = {"index": index, "price": price}
         elif action == "zoom_at_point":
