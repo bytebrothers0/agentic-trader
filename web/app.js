@@ -66,7 +66,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
   // Bars per timeframe: intraday needs more bars to cover the same past.
   const TF_BARS = {
-    MN1: 300, MN: 300, W1: 300, D1: 100,
+    MN1: 100, MN: 100, W1: 300, D1: 100,
     H4: 500, H2: 500, H1: 500,
     M15: 800, M30: 800, M45: 800, M5: 1000, M3: 1000, M1: 1000,
   };
