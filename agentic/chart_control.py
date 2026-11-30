@@ -25,7 +25,7 @@ ALLOWED_OPERATIONS = frozenset({
     "set_drawing_lock",
 })
 VIEW_CHANGING_OPERATIONS = frozenset({
-    "zoom_at_point", "fit_region", "reset_view", "set_view", "config",
+    "observe", "zoom_at_point", "fit_region", "reset_view", "set_view", "config",
 })
 #: Drawing-preview operations do not mutate the viewport, so a browser may
 #: return a different view_id without being rejected as a stale view.
