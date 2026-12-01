@@ -1,6 +1,5 @@
 # Key Levels — Alchemist MSNR
 
-Use the chart image to find structure. Use exact chart coordinates or candle data only when needed to place or verify a level. A level is chart context, not a trade entry.
 
 ## S and R
 
@@ -21,6 +20,7 @@ First find an A-top or V-bottom S/R apex. Its close is the level. To check it, p
 ## OCL
 
 Two consecutive candles of the same colour form one OCL. Draw at the first candle's close. Treat every OCL the same; do not add subtypes or extra conditions.
+NOTE : for a valid ocl, both candles needs to be fully closed , an ocly cant be drawn or formed on one closed candle , and one current forming candle (thus candle index 0 and candle index 1 cant form an ocl)
 
 ## FVG
 

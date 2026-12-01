@@ -1217,6 +1217,90 @@ def test_draw_line_with_dot_index_rejected_on_candlestick_chart(tmp_path):
     assert not store.data.drawings
 
 
+def test_draw_line_recovers_stale_view_id_via_observe(tmp_path):
+    """draw_line auto-recovers when the model passes a stale view_id: it observes
+    the current chart, picks up the fresh view_id, and proceeds with the drawing."""
+    clock = FakeClock(at(6, 0))
+    store = _store(tmp_path, clock)
+    actions = []
+    view_ids = iter(["fresh-1", "fresh-2"])
+
+    def chart_action(action):
+        actions.append(action)
+        view_id = next(view_ids)
+        return {
+            "ok": True,
+            "view_id": view_id,
+            "result": {
+                "preview_id": "preview-1",
+                "coordinate_map": {"view_id": view_id, "chart_type": "candles"},
+                "resolved_points": [
+                    {"index": 10, "time": 100, "price": 20},
+                    {"index": 30, "time": 300, "price": 40},
+                ],
+            },
+        }
+
+    registry = ToolRegistry(
+        store, _stub_with_fvg().build(), _renderer(tmp_path, clock),
+        clock=clock, chart_action=chart_action, chart_view_id="initial-view",
+    )
+
+    # Model passes a stale view_id that doesn't match the browser's current one.
+    result = registry.execute(ToolCall(name="draw_line", arguments={
+        "view_id": "stale-view",
+        "points": [{"candle_index": 10, "price": 20}, {"candle_index": 30, "price": 40}],
+        "text": "sync test",
+    }))
+
+    assert result.ok
+    # First action was internal observe with the tracked view_id; second was the preview draw.
+    assert actions[0]["operation"] == "observe"
+    assert actions[0]["view_id"] == "initial-view"
+    assert actions[1]["operation"] == "preview_draw_line"
+    assert actions[1]["view_id"] == "fresh-1"   # the synced view_id we passed to the browser
+    assert result.result["view_id"] == "fresh-2"  # the fresh view_id the browser returned
+    assert not store.data.drawings  # preview only, not yet confirmed
+
+
+def test_draw_line_stale_view_id_raises_when_observe_returns_no_new_view(tmp_path):
+    """If observe returns the same view_id (browser didn't rotate), the stale
+    view_id error is raised instead of silently drawing on the wrong view."""
+    clock = FakeClock(at(6, 0))
+    store = _store(tmp_path, clock)
+    actions = []
+
+    def chart_action(action):
+        actions.append(action)
+        # Always return the same view_id — the browser never rotated.
+        return {
+            "ok": True,
+            "view_id": "v1",
+            "result": {
+                "preview_id": "preview-1",
+                "coordinate_map": {"view_id": "v1", "chart_type": "candles"},
+                "resolved_points": [
+                    {"index": 10, "time": 100, "price": 20},
+                    {"index": 30, "time": 300, "price": 40},
+                ],
+            },
+        }
+
+    registry = ToolRegistry(
+        store, _stub_with_fvg().build(), _renderer(tmp_path, clock),
+        clock=clock, chart_action=chart_action, chart_view_id="v2",
+    )
+
+    result = registry.execute(ToolCall(name="draw_line", arguments={
+        "view_id": "v1",
+        "points": [{"candle_index": 10, "price": 20}, {"candle_index": 30, "price": 40}],
+        "text": "sync test",
+    }))
+
+    assert not result.ok
+    assert "stale_view_id" in result.error
+
+
 def test_chart_action_broker_returns_the_new_browser_view_id():
     broker = ChartActionBroker()
 

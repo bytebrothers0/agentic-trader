@@ -847,10 +847,16 @@ document.addEventListener("DOMContentLoaded", () => {
           }
         }
       };
+      // Skip the animated preview when the tab isn't visible —
+      // requestAnimationFrame is throttled/paused in background tabs and would
+      // otherwise hang the drawing flow. Just render the final frame instead.
+      if (document.visibilityState !== "visible") {
+        paint(1);
+        return previewShape;
+      }
+
       // A short time-based animation adapts to the display refresh rate and
       // keeps the live chart responsive while the stroke follows the cursor.
-      // A hard cap guarantees the drawing preview never hangs forever if
-      // requestAnimationFrame stops firing (tab hidden, page refreshing).
       const durationMs = 200;
       const maxDurationMs = 5000;
       const startedAt = performance.now();
@@ -870,6 +876,13 @@ document.addEventListener("DOMContentLoaded", () => {
       return previewShape;
     };
     const animateRange = async (from, to, setRange) => {
+      // Skip animation in background tabs to avoid hanging on throttled
+      // requestAnimationFrame — just render the final range immediately.
+      if (document.visibilityState !== "visible") {
+        setRange({ from: to.from, to: to.to });
+        return;
+      }
+
       const startedAt = performance.now();
       const durationMs = 180;
       const maxDurationMs = 5000;
@@ -906,6 +919,16 @@ document.addEventListener("DOMContentLoaded", () => {
       setAgentCrosshairPixel(x, y);
     };
     const animateViewport = async (fromX, toX, fromY, toY, anchor) => {
+      // Skip animation in background tabs to avoid hanging on throttled
+      // requestAnimationFrame — just render the final viewport immediately.
+      if (document.visibilityState !== "visible") {
+        if (toY) setAgentPriceRange(toY.low, toY.high);
+        hideAgentCrosshair();
+        chart.timeScale().setVisibleLogicalRange(toX);
+        if (anchor) setActionCrosshair(anchor.index, anchor.price);
+        return;
+      }
+
       if (toY) setAgentPriceRange(fromY.low, fromY.high);
       hideAgentCrosshair();
       const startedAt = performance.now();

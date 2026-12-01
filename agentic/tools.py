@@ -1403,11 +1403,27 @@ class ToolRegistry:
             view_id = str(args.get("view_id") or "")
             if not view_id:
                 raise StoreError("missing_view_id", "drawing needs the current chart view_id")
+            # Auto-recover: if the model passed a stale view_id, observe the current
+            # chart and retry with the fresh view_id instead of failing immediately.
+            # Even a rejected observe returns the browser's current view_id in the
+            # response, which _request_chart_action records before raising.
             if view_id != self._initial_chart_view_id:
-                raise StoreError(
-                    "stale_view_id",
-                    "the chart view changed; call chart_control observe, then preview once with its current view_id",
-                )
+                try:
+                    self._request_chart_action({
+                        "operation": "observe",
+                        "view_id": self._initial_chart_view_id,
+                        "payload": {},
+                    })
+                except StoreError:
+                    pass  # observe was rejected, but _initial_chart_view_id was updated
+                if view_id != self._initial_chart_view_id:
+                    view_id = self._initial_chart_view_id
+                    args["view_id"] = view_id
+                else:
+                    raise StoreError(
+                        "stale_view_id",
+                        "the chart view changed; call chart_control observe, then preview once with its current view_id",
+                    )
             preview_id = str(args.get("preview_id") or "")
             pending = self._pending_drawing
             confirm = args.get("confirm")
