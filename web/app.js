@@ -1155,7 +1155,6 @@ document.addEventListener("DOMContentLoaded", () => {
         } else if (operation === "preview_draw_line" || operation === "preview_draw_box") {
           let requestedPoints = payload.points;
           if (payload.level) {
-            if (operation !== "preview_draw_line") throw new Error("OHLC level anchors are only supported for lines");
             const start = resolveDataAnchor(payload.level);
             let endIndex = Number(payload.end_index);
             if (payload.end_index == null) endIndex = start.data.index === 0 ? 1 : start.data.index - 1;

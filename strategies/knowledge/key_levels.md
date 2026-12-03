@@ -22,6 +22,22 @@ First find an A-top or V-bottom S/R apex. Its close is the level. To check it, p
 Two consecutive candles of the same colour form one OCL. Draw at the first candle's close. Treat every OCL the same; do not add subtypes or extra conditions.
 NOTE : for a valid ocl, both candles needs to be fully closed , an ocly cant be drawn or formed on one closed candle , and one current forming candle (thus candle index 0 and candle index 1 cant form an ocl)
 
+### OCL subtypes (Advance MSNR)
+
+- **sOCL (Support OCL):** OCL formed immediately after a Support is created; two consecutive bullish candles moving up from support. Acts as continuation/re-entry in an uptrend.
+- **rOCL (Resistance OCL):** OCL formed immediately after a Resistance is created; two consecutive bearish candles moving down from resistance. Acts as continuation/re-entry in a downtrend.
+- **1 LAB OCL:** standalone OCL where the very next key level (above for bearish OCL, below for bullish OCL) is **another OCL**, not a Support/Resistance. One of the strongest patterns.
+- **LS OCL (Left Side OCL):** OCL broken twice (acts as Support then breaks above; acts as Resistance then breaks below). On the third approach it acts as an extremely strong level (similar to QM).
+
+Engulfing OCLs are **not traded**.
+
+### Zone box marking (Advance MSNR)
+
+All FTFL/STFL/TTFL zone boxes follow these rules:
+
+- **S/R/QM box:** formed by candle 1 and candle 2 → box covers both candles' wicks (highest wick = box height), extends one step to the right (covers next candle's wick space).
+- **OCL box:** candle 1 and candle 2 form OCL → box marks candle 2's wick height (candle1 wick low + candle2 wick high for bullish; candle1 wick high + candle2 wick low for bearish), extends one step left and one step right (covers part of candle 1 body, candle 2 wick, empty/candle 3 space).
+
 ## FVG
 
 An FVG is a zone between candle 1 and candle 3 of a completed three-candle sequence:

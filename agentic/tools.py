@@ -110,10 +110,10 @@ TOOL_DESCRIPTIONS: Dict[str, str] = {
                      "On a stale_view_id error, call observe and use its returned map before retrying. "
                      "Do not use pixel paths to scale axes.",
     "draw_line": "Draw a thin black line (diagonal trendline or horizontal level) on the chart. "
-                 "Give timeframe + two {candle_index, price} points; optional text label. "
-                 "Coordinates are exact data coordinates — use candle_lookup for timestamps.",
+                 "Use `level={candle_index, field}` (field O/H/L/C) to anchor exactly to a candle's OHLC, "
+                 "or two {candle_index, price} points; optional text label.",
     "draw_box": "Draw a thin black outlined zone box with faint fill (two opposite corners "
-                "{candle_index, price} each). Optional text is shown on the box.",
+                "{candle_index, price} each, or `level={candle_index, field}` for one corner). Optional text.",
     "remove_drawing": "Remove a drawing by drawing_id.",
     "set_drawing_lock": "Lock or unlock one drawing by drawing_id, or all drawings by setting all=true. A locked drawing remains visible on every timeframe; it does not change its geometry.",
     "clear_drawings": "Remove all agent drawings for the symbol.",
@@ -822,7 +822,7 @@ class ToolRegistry:
             "maxItems": 2,
             "description": "Two anchors from the latest coordinate_map. Use {dot_index} in line-chart mode and {candle_index, price} in candlestick mode.",
         }
-        if name == "draw_line":
+        if name in ("draw_line", "draw_box"):
             props["level"] = {
                 "type": "object",
                 "properties": {
@@ -1451,8 +1451,9 @@ class ToolRegistry:
                 return {"preview_id": preview_id, "cancelled": True, **cancelled}
             else:
                 level = args.get("level")
-                if level is not None and dtype != "line":
-                    raise StoreError("invalid_chart_level", "OHLC level anchors are supported for lines only")
+                if level is not None:
+                    if dtype not in ("line", "box"):
+                        raise StoreError("invalid_chart_level", "OHLC level anchors are supported for lines and boxes only")
                 coordinate_map = self._latest_coordinate_map
                 if not coordinate_map or coordinate_map.get("view_id") != view_id:
                     raise StoreError("stale_view_id", "observe the current chart before drawing; anchor indexes belong to its view_id")
@@ -1461,6 +1462,38 @@ class ToolRegistry:
                 end_index = None
                 dot_anchors: List[Optional[Dict[str, Any]]] = []
                 dot_level = False
+
+                def _resolve_candle_field(level_index: int, field: str) -> Dict[str, Any]:
+                    """Resolve {candle_index, field} to {index, price} using feed candle data."""
+                    try:
+                        candle_index = int(level_index)
+                    except (TypeError, ValueError) as exc:
+                        raise StoreError("invalid_chart_points", "candle_index must be an integer") from exc
+                    if candle_index < 0:
+                        raise StoreError("invalid_chart_points", "candle_index must be nonnegative")
+                    if chart_type == "line":
+                        raise StoreError("invalid_chart_points", "use dot_index anchors in line-chart mode")
+                    field = str(field).upper()
+                    if field not in {"O", "H", "L", "C"}:
+                        raise StoreError("invalid_chart_points", "field must be one of O/H/L/C")
+                    # candle_index 0 = newest loaded candle, matching the coordinate map.
+                    # Fetch candle_index+1 bars so index candle_index is included.
+                    bars = self._feed.bars(
+                        self._store.data.symbol, str(self._store.data.view.timeframe),
+                        bars=candle_index + 1, offset=0,
+                    )
+                    if not len(bars):
+                        raise StoreError("invalid_chart_points", f"candle {candle_index} not available")
+                    newest_offset = len(bars) - 1
+                    if candle_index > newest_offset:
+                        raise StoreError(
+                            "invalid_chart_points",
+                            f"candle {candle_index} exceeds available history (0-{newest_offset})",
+                        )
+                    price = float(getattr(bars, field.lower())[newest_offset - candle_index])
+                    if not math.isfinite(price):
+                        raise StoreError("invalid_chart_points", f"candle {candle_index} has no finite {field} value")
+                    return {"index": candle_index, "price": price}
 
                 def normalize_anchor(anchor: Dict[str, Any]) -> tuple[Dict[str, Any], Optional[Dict[str, Any]]]:
                     if set(anchor) == {"dot_index"}:
@@ -1474,8 +1507,10 @@ class ToolRegistry:
                             raise StoreError("invalid_dot_index", "dot_index must be nonnegative")
                         mapping = self._resolve_line_dot(requested_dot, view_id)
                         return {"index": mapping["candle_index"], "price": mapping["close"]}, mapping
+                    if set(anchor) == {"candle_index", "field"}:
+                        return _resolve_candle_field(anchor["candle_index"], anchor["field"]), None
                     if set(anchor) != {"candle_index", "price"}:
-                        raise StoreError("invalid_chart_points", "anchor must be {dot_index} or {candle_index, price}")
+                        raise StoreError("invalid_chart_points", "anchor must be {dot_index}, {candle_index, price}, or {candle_index, field}")
                     if chart_type == "line":
                         raise StoreError("invalid_chart_points", "use dot_index anchors in line-chart mode")
                     try:

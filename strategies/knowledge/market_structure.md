@@ -10,6 +10,16 @@ Use this file to map trend and structural breaks. It defines chart reading, not 
 4. A completed close through the protected swing against the trend is **CHoCH**: the old trend is under threat, but a new trend is not confirmed until its own swing sequence forms.
 5. If the swing sequence is mixed or not confirmed, report **range / unclear**. Do not force a bullish or bearish label.
 
+## Apex & iAB (Advance MSNR — HTF line chart only)
+
+- **Apex**: external swing high/low on the line chart that led to a breakout of previous structure.
+  - Apex Support = external swing low. Apex Resistance = external swing high.
+  - Identify by looking for a swing point that led to a breakout of previous structure.
+- **iAB (Internal Apex Break)**: internal swing point that actually leads to a breakout of an external Apex → valid strong S/R level.
+- **Rule**: Apex/iAB identification is HTF only (Monthly, Weekly, Daily). Do not use OCL/Apex on H4 or lower.
+- Internal swings (small pullbacks inside a leg, no breakout) are weak — do not trade them as S/R.
+- **QM types based on Apex**: abQM (Apex Resistance/Support broken → SBR/RBS → broken again), iabQM (iAB level broken twice → QM), ftQM (first time a key level becomes QM — highly probable), stQM (second time QM — less reliable).
+
 ## Chart rules
 
 - **Line chart = structure view.** It plots closes, so use it to see A-shaped swing highs, V-shaped swing lows, and whether a close crossed a structure level. A wick outside a level does not appear as a close-line break.
