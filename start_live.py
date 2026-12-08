@@ -12,37 +12,30 @@ but candle/strategy endpoints will error instead of serving live data.
 """
 
 import argparse
-import importlib.util
 import os
+import subprocess
 import sys
+import threading
+import time
 
-# Self-healing interpreter: the bot needs the Python 3.11 install (numpy,
-# pandas, MetaTrader5, ...). Some shells resolve `python` to another venv
-# (e.g. hermes-agent) that lacks them. In that case, re-exec this script
-# with the correct interpreter instead of crashing with ModuleNotFoundError.
-NEEDED = ("pandas", "numpy")
-GOOD_PYTHON = r"C:\Users\Hp\AppData\Local\Programs\Python\Python311\python.exe"
+LOCALAPPDATA = os.environ.get("LOCALAPPDATA", os.path.expanduser(r"~\AppData\Local"))
+GOOD_PYTHON = os.path.join(LOCALAPPDATA, "Programs", "Python", "Python314", "python.exe")
+BOT_DIR = os.path.dirname(os.path.abspath(__file__))
+DEPS_DIR = os.path.join(BOT_DIR, ".deps314")
+if DEPS_DIR not in sys.path:
+    sys.path.insert(0, DEPS_DIR)
 
 
 def _ensure_interpreter(argv):
-    if os.environ.get("MSNR_REEXEC") == "1":
-        return  # already re-exec'd once; report the real error below
-    missing = [m for m in NEEDED if importlib.util.find_spec(m) is None]
-    if not missing:
+    if sys.version_info[:2] == (3, 14):
         return
-    if os.path.isfile(GOOD_PYTHON):
-        print(f"`{sys.executable}` lacks: {', '.join(missing)}")
-        print(f"Re-launching with {GOOD_PYTHON} ...")
-        os.environ["MSNR_REEXEC"] = "1"
-        # NOTE: os.execv on Windows joins args without quoting, so a script
-        # path containing spaces (e.g. "trading bot") must be quoted manually.
-        script = os.path.abspath(__file__)
-        os.execv(GOOD_PYTHON, [GOOD_PYTHON, f'"{script}"'] + argv[1:])
-    print(f"ERROR: current interpreter lacks: {', '.join(missing)}")
-    print(f"Fix with:  \"{GOOD_PYTHON}\" -m pip install -r requirements.txt")
-
-
-_ensure_interpreter(sys.argv)
+    if not os.path.isfile(GOOD_PYTHON):
+        raise SystemExit(f"ERROR: MSNR requires Python 3.14. Install it at {GOOD_PYTHON}.")
+    result = subprocess.run(
+        [GOOD_PYTHON, os.path.abspath(__file__), *argv[1:]],
+        check=False,
+    )
+    raise SystemExit(result.returncode)
 
 # Always run from this script's directory so `server`, `config`, etc. import.
 BOT_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -53,14 +46,14 @@ if BOT_DIR not in sys.path:
 
 def check_deps():
     missing = []
-    for pkg in ("pandas", "numpy", "fastapi", "uvicorn"):
+    for pkg in ("MetaTrader5", "pandas", "numpy", "fastapi", "uvicorn"):
         try:
             __import__(pkg)
         except ImportError:
             missing.append(pkg)
     if missing:
         print(f"ERROR: missing packages: {', '.join(missing)}")
-        print(f"Fix with:  \"{sys.executable}\" -m pip install -r requirements.txt fastapi \"uvicorn[standard]\"")
+        print(f"Fix with:  \"{sys.executable}\" -m pip install --target \"{DEPS_DIR}\" -r \"{os.path.join(BOT_DIR, 'requirements.txt')}\"")
         sys.exit(1)
 
 
@@ -96,6 +89,25 @@ def _silence_accept_noise():
         logging.getLogger(name).addFilter(noise)
 
 
+def _launch_mt5_terminal():
+    from config.settings import MT5_PATH
+    from data.mt5_loader import _terminal_process_running
+
+    if not os.path.isfile(MT5_PATH):
+        raise FileNotFoundError(f"MetaTrader 5 terminal not found: {MT5_PATH}")
+    if not _terminal_process_running():
+        subprocess.Popen([MT5_PATH], cwd=os.path.dirname(MT5_PATH))
+
+
+def _open_browser_when_ready(server, url):
+    while not server.started and not server.should_exit:
+        time.sleep(0.1)
+    if server.started:
+        import webbrowser
+
+        webbrowser.open(url)
+
+
 def main():
     parser = argparse.ArgumentParser(description="MSNR live web terminal")
     parser.add_argument("--host", default="127.0.0.1", help="Bind host (default: 127.0.0.1)")
@@ -103,21 +115,27 @@ def main():
     parser.add_argument("--no-browser", action="store_true", help="Don't auto-open the browser")
     args = parser.parse_args()
 
+    _ensure_interpreter(sys.argv)
     check_deps()
     _silence_accept_noise()
-
-    import webbrowser
-    import threading
     import uvicorn
 
+    _launch_mt5_terminal()
     url = f"http://{'localhost' if args.host in ('127.0.0.1', '0.0.0.0') else args.host}:{args.port}"
     print(f"Starting MSNR live web terminal -> {url}")
     print("Press Ctrl+C to stop.")
 
+    server = uvicorn.Server(uvicorn.Config(
+        "server:app", host=args.host, port=args.port, log_level="info"
+    ))
     if not args.no_browser:
-        threading.Timer(1.5, lambda: webbrowser.open(url)).start()
+        threading.Thread(
+            target=_open_browser_when_ready,
+            args=(server, url),
+            daemon=True,
+        ).start()
 
-    uvicorn.run("server:app", host=args.host, port=args.port, log_level="info")
+    server.run()
 
 
 if __name__ == "__main__":

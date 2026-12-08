@@ -36,6 +36,8 @@ Thumbs.db
 
 # Scratch / embedded repos (kept out to avoid broken submodule gitlinks)
 /temp/
+/.deps/
+/.deps314/
 
 # Agentic runtime output (state + rendered PNGs are never source)
 /agentic/state/

@@ -38,9 +38,36 @@ def loader():
 
 
 @pytest.fixture(autouse=True)
-def _no_retry_wait(monkeypatch):
+def _stable_mt5_test_environment(monkeypatch):
     """Tests collapse the mid-download retry wait (the logic stays, the sleep goes)."""
     monkeypatch.setattr(mt5_loader, "FEED_RETRY_WAIT_S", 0.0)
+    monkeypatch.setattr(mt5_loader, "_terminal_process_running", lambda: True)
+
+
+def test_connect_does_not_initialize_a_closed_terminal(monkeypatch):
+    loader = MT5DataLoader("XAUUSDm")
+    initialize_calls = []
+    monkeypatch.setattr(mt5_loader, "_terminal_process_running", lambda: False, raising=False)
+    monkeypatch.setattr(mt5_loader.mt5, "initialize", lambda **kwargs: initialize_calls.append(kwargs), raising=False)
+
+    assert loader.connect() is False
+    assert initialize_calls == []
+
+
+def test_fetch_stops_when_terminal_closes(loader, monkeypatch):
+    copy_calls = []
+    monkeypatch.setattr(mt5_loader, "_terminal_process_running", lambda: False, raising=False)
+    monkeypatch.setattr(
+        mt5_loader.mt5,
+        "copy_rates_from_pos",
+        lambda *args: copy_calls.append(args),
+        raising=False,
+    )
+
+    with pytest.raises(ConnectionError, match="terminal is not running"):
+        loader.fetch_timeframe("H1", count=5)
+
+    assert copy_calls == []
 
 
 def test_start_is_passed_to_copy_rates_from_pos_and_shifts_the_window(loader, monkeypatch):

@@ -1,10 +1,10 @@
 @echo off
 REM start_live.bat — double-clickable launcher for the MSNR live web terminal.
-REM Uses the Python 3.11 install explicitly, so it works regardless of PATH.
-set "PY=C:\Users\Hp\AppData\Local\Programs\Python\Python311\python.exe"
+REM Uses Python 3.14, which has a supported MetaTrader5 Windows wheel.
+set "PY=%LOCALAPPDATA%\Programs\Python\Python314\python.exe"
 if not exist "%PY%" (
     echo ERROR: expected interpreter not found: %PY%
-    echo Edit this file and set PY= to your Python 3.11+ with bot deps installed.
+    echo Install Python 3.14 and the bot dependencies before starting the terminal.
     pause
     exit /b 1
 )

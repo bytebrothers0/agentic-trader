@@ -9,6 +9,8 @@ Features:
 
 from __future__ import annotations
 
+import os
+import subprocess
 import threading
 import time
 from typing import Dict, List, Optional
@@ -32,6 +34,22 @@ _mt5_lock = threading.Lock()
 #: ``InsufficientHistory``, give the terminal this much slack.
 FEED_RETRY_ATTEMPTS = 3
 FEED_RETRY_WAIT_S = 0.4
+
+
+def _terminal_process_running() -> bool:
+    if os.name != "nt":
+        return True
+    try:
+        result = subprocess.run(
+            ["tasklist", "/FI", "IMAGENAME eq terminal64.exe", "/NH"],
+            capture_output=True,
+            text=True,
+            check=False,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    except OSError:
+        return False
+    return "terminal64.exe" in result.stdout.lower()
 
 
 class InsufficientHistory(ValueError):
@@ -62,6 +80,10 @@ class MT5DataLoader:
             if self._connected:
                 return True
 
+            if not _terminal_process_running():
+                logger.error("MetaTrader 5 terminal is not running.")
+                return False
+
             init_params = {"timeout": 30_000}
             if MT5_PATH:
                 init_params["path"] = MT5_PATH
@@ -90,6 +112,11 @@ class MT5DataLoader:
         someone attaches again. This heals in place, so a broken pipe on the
         candles feed costs one retry round, not a restart of the server.
         """
+        if not _terminal_process_running():
+            self._connected = False
+            logger.error("MetaTrader 5 terminal is not running; reattach skipped.")
+            return False
+
         init_params = {"timeout": 30_000}
         if MT5_PATH:
             init_params["path"] = MT5_PATH
@@ -155,6 +182,10 @@ class MT5DataLoader:
         the ``count`` bars ending ``n`` bars before the newest one, in ascending
         order — the same "offset" semantic the agent's ``view.offset`` uses.
         """
+        if not _terminal_process_running():
+            self._connected = False
+            raise ConnectionError("MetaTrader 5 terminal is not running.")
+
         if not self._connected:
             if not self.connect():
                 raise ConnectionError("Unable to connect to MT5 terminal.")
@@ -193,6 +224,9 @@ class MT5DataLoader:
                 time.sleep(FEED_RETRY_WAIT_S)
 
         if rates is None or len(rates) == 0:
+            if not _terminal_process_running():
+                self._connected = False
+                raise ConnectionError("MetaTrader 5 terminal is not running.")
             err = mt5.last_error()
             if count is not None:
                 # An explicit window that yields nothing means the offset (or the
@@ -261,7 +295,7 @@ class MT5DataLoader:
             )
         bars = bars.tail(want)
         out = pd.DataFrame({
-            "time": (bars.index.astype("int64") // 10**9).astype(int),
+            "time": bars.index.as_unit("s").asi8.astype(int),
             "open": bars["open"].values,
             "high": bars["high"].values,
             "low": bars["low"].values,

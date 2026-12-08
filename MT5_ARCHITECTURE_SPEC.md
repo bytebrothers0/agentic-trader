@@ -2,7 +2,7 @@
 
 **Scope:** MetaTrader 5 data feed + order execution only. No AI, no agents, no indicators.
 
-**Repo root:** `c:\Users\Hp\Documents\codes\work\trading bot`
+**Repo root:** `C:\Users\Enthalpy\Documents\codes\work\agentic-trader`
 
 ---
 
@@ -16,7 +16,26 @@ MT5_PATH = r"C:\Program Files\MetaTrader 5\terminal64.exe"
 MT5_TIMEOUT = 10_000   # ms
 ```
 
-If `MT5_PATH` is set, it's passed to `mt5.initialize(path=MT5_PATH)`. The MT5 terminal must be installed, running, and logged into a trading account. Without it, candle/position/order endpoints fail or fall back to simulated values.
+If `MT5_PATH` is set, it's passed to `mt5.initialize(path=MT5_PATH)`. The MT5 terminal must be installed, running, and logged into a trading account. Candle requests use broker data only; without a running terminal they fail and the chart does not load candles. Candle responses never fall back to synthetic values.
+
+### Live startup and runtime
+
+`start_live.bat` starts the live app with Python 3.14 and dependencies isolated in `.deps314`. This Python version is required because the MetaTrader5 package publishes a Windows wheel for CPython 3.14; the wheel is not available for Python 3.15 on the [package release page](https://pypi.org/project/metatrader5/).
+
+Install the repository requirements from the project root with:
+
+```powershell
+& "$env:LOCALAPPDATA\Programs\Python\Python314\python.exe" -m pip install --target .deps314 -r requirements.txt
+```
+
+Startup order:
+
+1. `start_live.bat` runs `start_live.py` with the Python 3.14 interpreter.
+2. `start_live.py` checks the runtime dependencies and launches `MT5_PATH` if `terminal64.exe` is not already running.
+3. Uvicorn starts the FastAPI app.
+4. Unless `--no-browser` is passed, the browser opens after Uvicorn is ready.
+
+The `.deps` Python 3.15 workaround is not on the live launcher's import path, and its fake `MetaTrader5.py` module was removed. `config/settings.py` requires the real MetaTrader5 package from `.deps314`.
 
 **Key constraint:** MT5 allows only **one IPC connection per process**. All MT5 calls across the codebase share a single thread lock (`_mt5_lock`) and must **never** call `mt5.shutdown()` — that kills the connection for every module at once.
 
@@ -47,7 +66,7 @@ class MT5DataLoader:
 ```
 
 ### `connect()` → `bool`
-Initializes `mt5.initialize(timeout=30000, path=MT5_PATH)`, resolves the broker's exact symbol name (e.g. `XAUUSD` → `XAUUSDm`), selects the symbol, sets `_connected = True`.
+Checks that `terminal64.exe` is running, then initializes `mt5.initialize(timeout=30000, path=MT5_PATH)`, resolves the broker's exact symbol name (e.g. `XAUUSD` → `XAUUSDm`), selects the symbol, and sets `_connected = True`. The process check prevents a candle request from silently launching MT5 after the user closes it; the launcher owns initial terminal startup.
 
 ### `fetch_timeframe(tf_key, count=None, start=0)` → `pd.DataFrame`
 - `tf_key`: `"M1"`, `"M5"`, `"M15"`, `"M30"`, `"H1"`, `"H4"`, `"D1"`, `"W1"`, `"MN1"` (mapped via `TIMEFRAME_MAP`)
@@ -57,6 +76,8 @@ Initializes `mt5.initialize(timeout=30000, path=MT5_PATH)`, resolves the broker'
 Returns DataFrame with columns `[time, open, high, low, close, volume]`, `time` = unix seconds, ascending order.
 
 **Errors:** `ConnectionError` (can't connect), `ValueError` (unknown TF), `InsufficientHistory` (explicit count not fillable), `RuntimeError` (genuine feed failure).
+
+If the terminal closes, `fetch_timeframe()` raises `ConnectionError` before returning bars. The candle API reports the failure and the frontend cannot display candles. Reopening MT5 allows a later request to connect again. IPC reattachment is also skipped while the terminal process is absent. M45 candle timestamps are converted to explicit Unix seconds so Pandas datetime resolution does not change the chart time values.
 
 ### `fetch_all_timeframes()` → `Dict[str, pd.DataFrame]`
 Fetches `MN1, W1, D1, H4, H1, M15`. Adds `MN` alias for `MN1`.
@@ -230,5 +251,5 @@ result = execute_proposal(
 
 - **One IPC per process:** Never call `mt5.shutdown()` — it drops the connection for all modules (`-10004` No IPC connection). Use `_reattach()` to heal a dead pipe.
 - **Thread lock:** All MT5 calls are guarded by `_mt5_lock` shared across `mt5_loader.py` and `order_manager.py`.
-- **Terminal must be running & logged in:** Without MT5 active, data/order endpoints error or fall back to simulated values.
+- **Terminal must be running & logged in:** Candle requests require the live terminal and never use synthetic candles. Closing the terminal makes candle requests fail; opening it again allows the loader to reconnect on a later request. Account and order code retain their separate handling.
 - **Symbol suffixes:** Brokers often append `m`, `.raw`, etc. The loader auto-resolves `XAUUSD` → `XAUUSDm`.
