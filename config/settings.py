@@ -135,6 +135,28 @@ IDM_TWO_CANDLE_RULE = True
 IDM_REF_CANDLE_RULE = True
 IDM_REF_MAX_BARS = 500
 
+# Luap SMC indicator — dedicated "Luap SMC" dashboard category. It shares the
+# standalone IDM and external BOS/CHoCH engines so chart levels match exactly;
+# Luap keeps its own range and supporting-part annotations.
+LUAP_SMC_ENABLED = True          # master switch, gated like IDM_ENABLED
+LUAP_SMC_MAX_PER_SIDE = 8        # cap swept/broken history per direction (newest kept)
+LUAP_SMC_MAX_RANGES = 2          # keep only the two most recent dealing ranges
+# Gold H1 Luap tuning from the reference chart: use the supported 50-bar
+# external swing and a 3-bar IDM pivot. Other symbols/timeframes keep defaults.
+LUAP_SMC_XAUUSD_H1_BOS_SWING_LENGTH = 50
+LUAP_SMC_XAUUSD_H1_IDM_SWING_LENGTH = 3
+
+# Luap SMC — per-part toggle flags, all gated behind LUAP_SMC_ENABLED.
+LUAP_SMC_PART_PULLBACK = True    # Part 1  — valid pullback identification
+LUAP_SMC_PART_IDM = True         # Part 3  — inducement (IDM) + shift-on-extreme
+LUAP_SMC_PART_STRUCTURE = True   # Part 2  — market structure (BOS / CHoCH)
+LUAP_SMC_PART_ORDERFLOW = True   # Part 4  — OrderFlow boxes
+LUAP_SMC_PART_ORDERBLOCK = True  # Parts 5-6 — OrderBlocks (FVG gap + liquidity-grab wick)
+LUAP_SMC_PART_ENG_LQD = True     # Parts 7/10 — Engineering Liquidity zones
+LUAP_SMC_PART_EXTREME_POI = True # Part 11 — Extreme POI hierarchy (OF → OB → wick)
+LUAP_SMC_PART_MAJOR_MINOR = True # Part 12 — Major vs Minor IDM tiering
+LUAP_SMC_PART_PROTECTED_WEAK = True # Part 13 — Protected vs Weak highs/lows + single-leg
+
 # Liquidity pools (SMC) — enabled. Equal highs (buy-side) / equal lows
 # (sell-side) stop clusters. Pools need >= LIQ_MIN_TOUCHES touches within
 # LIQ_EQ_TOL_ATR x ATR and LIQ_EQ_MAX_BARS bars; single swings are excluded.

@@ -101,6 +101,49 @@ def test_swept_after_bos():
     assert lv[0].sweep_index == 13
 
 
+def test_prebreak_swept_origin_is_kept_when_external_bos_confirms_it():
+    rows = [dict(row) for row in BULL_ROWS]
+    # The origin low @2 is swept by a wick before the close-through BOS @10.
+    # This is an inducement -> mitigation -> breakout chain, not a post-BOS IDM.
+    rows[9]["low"] = 93.5
+
+    default_levels = _lows(_df(rows))
+    assert not any(level.price == 94.0 for level in default_levels)
+
+    levels = _lows(_df(rows), pre_break_sweep=True)
+    origin_idm = next(level for level in levels if level.price == 94.0)
+    assert origin_idm.formation_index == 2
+    assert origin_idm.swept is True
+    assert origin_idm.sweep_index == 9
+    assert origin_idm.bos_break_index == 10
+    assert origin_idm.rule == "bos"
+
+
+def test_prebreak_origin_is_not_kept_without_a_following_bos():
+    rows = [dict(row) for row in BULL_ROWS[:10]]
+    rows[9]["low"] = 93.5
+    levels = _lows(_df(rows), pre_break_sweep=True)
+    assert not any(level.price == 94.0 for level in levels)
+
+
+def test_prebreak_body_close_through_invalidates_origin_instead_of_sweeping_it():
+    rows = [dict(row) for row in BULL_ROWS]
+    rows[9].update(low=93.5, close=93.0)
+    levels = _lows(_df(rows), pre_break_sweep=True)
+    assert not any(level.price == 94.0 for level in levels)
+
+
+def test_prebreak_swept_origin_mirrors_for_bearish_bos():
+    rows = [dict(row) for row in BULL_ROWS]
+    rows[9]["low"] = 93.5
+    levels = _highs(_df(_mirror(rows)), pre_break_sweep=True)
+    origin_idm = next(level for level in levels if level.price == 106.0)
+    assert origin_idm.formation_index == 2
+    assert origin_idm.swept is True
+    assert origin_idm.sweep_index == 9
+    assert origin_idm.bos_break_index > origin_idm.sweep_index
+
+
 def test_body_close_through_is_broken_not_swept():
     # Price closes *through* the IDM -> invalidated (broken), not a sweep.
     rows = BULL_ROWS + [

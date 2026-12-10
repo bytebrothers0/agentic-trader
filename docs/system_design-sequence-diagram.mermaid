@@ -1,0 +1,39 @@
+﻿sequenceDiagram
+    participant U as User
+    participant F as web/app.js
+    participant S as server.py /api/indicators
+    participant SU as LuapSMCSuite
+    participant DET as Part detectors 1-13
+    participant SEL as Recent sequence selector
+    participant P13 as Part 13 Protected/Weak
+    participant RG as Range assembler
+
+    U->>F: Enable Luap SMC on XAUUSD H1
+    F->>S: GET /api/indicators?show_luap_smc=true&symbol=XAUUSDm&timeframe=H1
+    S->>SU: detect_all(OHLCV, config)
+    SU->>DET: Detect pullbacks, IDMs, sweeps, BOS/CHoCH, POIs and swing candidates
+    DET-->>SU: Events with event_id, source IDs, formation/confirmation indices and swing_side
+    SU->>SEL: Order true swept-liquidity candidates newest first
+    loop Candidate in recency order
+        SEL->>SEL: Find later body-close BOS/CHoCH with causal source link and matching structural level
+        alt Complete linked break
+            SEL->>P13: Label source swing and failed extremes with Part 13 rules
+            P13-->>SEL: Protected/Weak events preserving physical high/low side
+            SEL->>RG: Build range from causal Protected HL/LH and linked opposite confirmed HH/LL target
+            RG->>RG: Validate causal membership and opposite physical sides
+            alt Valid boundaries
+                RG-->>SEL: Range geometry, range_id, linked boundary IDs
+            else Missing or invalid boundary
+                RG-->>SEL: No range; diagnostic reason
+            end
+        else Newer candidate is unfinished/unlinked
+            SEL->>SEL: Keep as context and continue to an earlier recent candidate
+        end
+    end
+    SEL-->>SU: Newest complete valid sequence(s), up to two ranges; no fabricated range
+    SU->>SU: Keep only linked events and supported in-range secondary POIs
+    SU-->>S: Levels + ranges[] + analysis_status/reason
+    S-->>F: JSON with causal IDs, indices, swing_side, range_id and geometry
+    F->>F: Render sweep, linked BOS/CHoCH, boundary labels and range rectangle
+    F->>F: Draw secondary POIs only when tied to selected range
+    F-->>U: Display active H1 dealing range and associated Luap SMC structure

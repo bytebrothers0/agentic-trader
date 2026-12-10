@@ -19,6 +19,7 @@ document.addEventListener("DOMContentLoaded", () => {
   const TL_ENABLED = true;
   const LIQ_ENABLED = true;
   const CRT_ENABLED = true;
+  const LUAP_SMC_ENABLED = true;
   // Agent autostart default — mirrors config/settings.py's AGENT_ENABLED gate.
   // false means the runtime is armed only by the panel toggle / settings tab,
   // never on page load. (The store gate stays authoritative server-side.)
@@ -48,7 +49,8 @@ document.addEventListener("DOMContentLoaded", () => {
       ob: false,
       tl: false,
       liq: false,
-      crt: false
+      crt: false,
+      luap_smc: LUAP_SMC_ENABLED
     },
     candles: [],
     levels: [],
@@ -179,6 +181,7 @@ document.addEventListener("DOMContentLoaded", () => {
   const toggleTL = document.getElementById("toggleTL");
   const toggleLIQ = document.getElementById("toggleLIQ");
   const toggleCRT = document.getElementById("toggleCRT");
+  const toggleLUAP_SMC = document.getElementById("toggleLUAP_SMC");
   
   const overlaySymbol = document.getElementById("overlaySymbol");
   const overlayTF = document.getElementById("overlayTF");
@@ -1330,10 +1333,11 @@ document.addEventListener("DOMContentLoaded", () => {
       const wantTL = TL_ENABLED && state.indicators.tl;
       const wantLIQ = LIQ_ENABLED && state.indicators.liq;
       const wantCRT = CRT_ENABLED && state.indicators.crt;
+      const wantLUAP_SMC = LUAP_SMC_ENABLED && state.indicators.luap_smc;
       const wantOCL = (OCL_ENABLED || INDICATORS_ENABLED) && state.indicators.ocl;
       const wantAPEX = (APEX_ENABLED || INDICATORS_ENABLED) && state.indicators.apex;
       const wantLegacy = wantOCL || wantAPEX;
-      if (!wantTS && !wantCRT && !wantSR && !wantQM && !wantIDM && !wantBOS && !wantFVG && !wantIFVG && !wantOB && !wantTL && !wantLIQ && !wantLegacy) {
+      if (!wantTS && !wantCRT && !wantSR && !wantQM && !wantIDM && !wantBOS && !wantFVG && !wantIFVG && !wantOB && !wantTL && !wantLIQ && !wantLegacy && !wantLUAP_SMC) {
         state.levels = [];
       } else {
       // 5. Fetch Raw Indicators
@@ -1356,6 +1360,7 @@ document.addEventListener("DOMContentLoaded", () => {
           show_tl: TL_ENABLED && state.indicators.tl,
           show_liq: LIQ_ENABLED && state.indicators.liq,
           show_crt: CRT_ENABLED && state.indicators.crt,
+          show_luap_smc: LUAP_SMC_ENABLED && state.indicators.luap_smc,
         });
 
         // Mode pills assign a *partial* indicator set, so whole layers can be
@@ -1675,6 +1680,17 @@ document.addEventListener("DOMContentLoaded", () => {
       }
       if (lvl.category === "liquidity") return (lvl.type || "").includes("HIGH") ? "EQH" : "EQL";
       if (lvl.category === "bos") return (lvl.type || "").split(" ")[0] || "BOS";
+      if (lvl.category === "luap_smc") {
+        const sub = (lvl.sub_type || "").toLowerCase();
+        if (sub === "major_idm" || sub === "minor_idm") {
+          return "x";
+        }
+        if (sub === "bos") return "BOS";
+        if (sub === "choch") return "COCH";
+        if (sub === "orderflow") return "OF";
+        if (sub === "orderblock") return "OB";
+        return "";
+      }
       if (lvl.category === "fvg") return "FVG";
       if (lvl.category === "ifvg") return "IFVG";
       if (lvl.category === "ts") {
@@ -1689,8 +1705,10 @@ document.addEventListener("DOMContentLoaded", () => {
       if (lvl.category === "apex") return t.includes("IAB") ? "IAB" : "APX";
       return t.slice(0, 3);
     };
-    // Zone levels (FVG/IFVG/OB): top+bottom edges + fill band + mid label.
-    const isZoneLevel = (lvl) => (lvl.category === "fvg" || lvl.category === "ifvg" || lvl.category === "ob")
+    // Zone levels (FVG/IFVG/OB + Luap SMC zones): top+bottom edges + fill band + mid label.
+    const isZoneLevel = (lvl) => (lvl.category === "fvg" || lvl.category === "ifvg" || lvl.category === "ob"
+      || (lvl.category === "luap_smc" && (lvl.sub_type === "orderflow" || lvl.sub_type === "orderblock"
+        || lvl.sub_type === "eng_lqd" || lvl.sub_type === "extreme_poi")))
       && lvl.box_top !== undefined && lvl.box_top !== null
       && lvl.box_bottom !== undefined && lvl.box_bottom !== null;
 
@@ -1720,8 +1738,16 @@ document.addEventListener("DOMContentLoaded", () => {
     const drawZoneLevel = (lvl) => {
       const bull = (lvl.type || "").includes("BULLISH");
       const isIfvg = lvl.category === "ifvg";
-      const edge = isIfvg ? "#b388ff" : bull ? "#089981" : "#f23645";
+      const isLuap = lvl.category === "luap_smc";
+      const sub = (lvl.sub_type || "").toLowerCase();
+      const isLuapPoi = isLuap && (sub === "orderflow" || sub === "orderblock");
+      const edge = isIfvg ? "#b388ff"
+        : isLuapPoi ? "rgba(255, 220, 92, 0.9)"
+        : isLuap ? (bull ? "#00e676" : "#ff5c6c")
+        : bull ? "#089981" : "#f23645";
       const fill = isIfvg ? "rgba(179,136,255,0.08)"
+        : isLuapPoi ? "rgba(255, 230, 128, 0.28)"
+        : isLuap ? (bull ? "rgba(0,230,118,0.10)" : "rgba(255,92,108,0.10)")
         : bull ? "rgba(8,153,129,0.08)" : "rgba(242,54,69,0.08)";
       let span;
       if (lvl.end_time && lvl.end_time > lvl.time) {
@@ -1735,7 +1761,7 @@ document.addEventListener("DOMContentLoaded", () => {
         const ray = chart.addLineSeries({
           color: edge,
           lineWidth: 1,
-          lineStyle: LightweightCharts.LineStyle.Dotted,
+          lineStyle: isLuapPoi ? LightweightCharts.LineStyle.Solid : LightweightCharts.LineStyle.Dotted,
           priceLineVisible: false,
           lastValueVisible: false,
         });
@@ -1748,8 +1774,34 @@ document.addEventListener("DOMContentLoaded", () => {
       zoneFillBand(lvl.box_top, lvl.box_bottom, span, fill);
       const mid = (lvl.box_top + lvl.box_bottom) / 2;
       const anchorBar = barAtOrBefore((span.startTime + span.endTime) / 2) || span.startTime;
-      const cls = isIfvg ? "tag-plain ifvg" : bull ? "tag-plain fvg-bull" : "tag-plain fvg-bear";
-      pushLabel(anchorBar, mid, isIfvg ? "IFVG" : "FVG", cls, "mid");
+      if (isLuapPoi) {
+        const poiMidline = chart.addLineSeries({
+          color: "#d65ac5",
+          lineWidth: 1,
+          lineStyle: LightweightCharts.LineStyle.Dashed,
+          priceLineVisible: false,
+          lastValueVisible: false,
+        });
+        poiMidline.setData([
+          { time: span.startTime, value: lvl.price },
+          { time: span.endTime, value: lvl.price },
+        ]);
+        state.customRaySeries.push(poiMidline);
+        pushLabel(anchorBar, lvl.price, sub === "orderblock" ? "order block" : "order flow",
+          "tag-plain luap-poi", "mid");
+        return;
+      }
+      let zoneLabel = isIfvg ? "IFVG" : "FVG";
+      if (isLuap) {
+        if (sub === "orderflow") zoneLabel = "OF";
+        else if (sub === "orderblock") zoneLabel = "OB";
+        else if (sub === "eng_lqd") zoneLabel = "Eng LQD";
+        else if (sub === "extreme_poi") zoneLabel = "Extreme POI";
+      }
+      const cls = isIfvg ? "tag-plain ifvg"
+        : isLuap ? ("tag-plain luap-" + sub)
+        : bull ? "tag-plain fvg-bull" : "tag-plain fvg-bear";
+      pushLabel(anchorBar, mid, zoneLabel, cls, "mid");
     };
     // Order Blocks: origin-color edges; breakers redraw from the flip bar
     // in breaker colors (red was-bullish, green was-bearish).
@@ -1800,6 +1852,8 @@ document.addEventListener("DOMContentLoaded", () => {
     // Event suffix: MIT = wicked/mitigated, BRK = body-broken.
     const endTag = (lvl) => {
       const tag = levelTag(lvl);
+      if (lvl.category === "luap_smc"
+          && (lvl.sub_type === "major_idm" || lvl.sub_type === "minor_idm")) return "x";
       if (lvl.end_kind === "broken") return `${tag}·BRK`;
       if (lvl.end_kind === "mitigated") return `${tag}·MIT`;
       return tag;
@@ -1905,6 +1959,27 @@ document.addEventListener("DOMContentLoaded", () => {
           : lvl.rule === "ref_candle" ? "#d4e157" : "#ffd600";
         lineStyle = LightweightCharts.LineStyle.Solid;
         lineWidth = 1;
+      } else if (lvl.category === "luap_smc") {
+        // Match standalone IDM/BOS colors and annotations inside Luap.
+        const sub = lvl.sub_type || "";
+        color = lvl.rule === "two_candle" ? "#ffab40"
+          : lvl.rule === "ref_candle" ? "#d4e157" : "#ffd600";
+        lineWidth = 1;
+        lineStyle = LightweightCharts.LineStyle.Solid;
+
+        if (sub === "major_idm" || sub === "minor_idm") {
+          // Standalone IDM palette on the dark dashboard; subdued charcoal
+          // keeps the same dotted drawing legible on Luap's white chart.
+          color = isAgenticPage
+            ? (lvl.end_kind === "swept" ? "rgba(70, 70, 70, 0.38)" : "#5a5a5a")
+            : (lvl.end_kind === "swept" ? "rgba(255, 214, 0, 0.42)" : "#ffd600");
+          lineStyle = LightweightCharts.LineStyle.Dotted;
+        } else if (sub === "bos" || sub === "choch") {
+          color = isAgenticPage ? "#262626"
+            : (sub === "choch" ? "#ff9100" : "#7aa2ff");
+          lineStyle = LightweightCharts.LineStyle.Solid;
+          lineWidth = 1;
+        }
       } else if (lvl.category === "bos") {
         const choch = (lvl.type || "").includes("CHOCH");
         color = choch ? "#ff9100" : "#7aa2ff";
@@ -1956,6 +2031,7 @@ document.addEventListener("DOMContentLoaded", () => {
       // Zone-to-zone span: formation -> life-cycle end (or short active span).
       // TS rays instead run swept-wick (candle 1) -> just past candle 2.
       let span;
+
       if (lvl.category === "ts" && lvl.start_time) {
         span = tsSpan(lvl);
       } else if (lvl.end_time && lvl.end_time > lvl.time) {
@@ -1987,7 +2063,7 @@ document.addEventListener("DOMContentLoaded", () => {
         const frac = span.extend ? 0.75 : 0.5;
         const anchorTs = span.startTime + (span.endTime - span.startTime) * frac;
         const anchorBar = barAtOrBefore(anchorTs) || span.startTime;
-        const plainCls = lvl.category === "ts"
+      const plainCls = lvl.category === "ts"
           ? ("tag-plain " + ((lvl.type || "").includes("HIGH") ? "ts-high" : "ts-low"))
           : lvl.category === "idm"
             ? ("tag-plain " + (lvl.rule === "two_candle" ? "idm-2c"
@@ -1999,8 +2075,18 @@ document.addEventListener("DOMContentLoaded", () => {
                   : "tag-plain " + ((lvl.type || "").includes("BULLISH") ? "crt-bull" : "crt-bear"))
               : lvl.category === "bos"
               ? ("tag-plain " + ((lvl.type || "").includes("CHOCH") ? "choch" : "bos"))
+              : lvl.category === "luap_smc" && (lvl.sub_type === "bos" || lvl.sub_type === "choch")
+                ? ("tag-plain " + (lvl.sub_type === "choch" ? "luap-structure-coch" : "luap-structure-bos"))
+                : lvl.category === "luap_smc" && (lvl.sub_type === "major_idm" || lvl.sub_type === "minor_idm")
+                  ? "tag-plain idm luap-x"
               : "tag-dim";
-        pushLabel(anchorBar, lvl.price, endTag(lvl), plainCls, "mid");
+        const luapSub = lvl.sub_type || "";
+        const labelColor = lvl.category !== "luap_smc" ? undefined
+          : isAgenticPage ? "#111111"
+          : (luapSub === "major_idm" || luapSub === "minor_idm") ? "#ffd600"
+          : luapSub === "choch" ? "#ff9100"
+          : luapSub === "bos" ? "#7aa2ff" : undefined;
+        pushLabel(anchorBar, lvl.price, endTag(lvl), plainCls, "mid", undefined, labelColor);
       }
 
       count++;
@@ -2287,6 +2373,7 @@ function drawAgentLine(axPointA, axPointB, text) {
       || (IFVG_ENABLED && state.indicators.ifvg)
       || (OB_ENABLED && state.indicators.ob)
       || (CRT_ENABLED && state.indicators.crt)
+      || (LUAP_SMC_ENABLED && state.indicators.luap_smc)
       || ((SR_ENABLED || INDICATORS_ENABLED) && state.indicators.sr)
       || ((QM_ENABLED || INDICATORS_ENABLED) && state.indicators.qm)
       || ((OCL_ENABLED || INDICATORS_ENABLED) && state.indicators.ocl)
@@ -2316,6 +2403,12 @@ function drawAgentLine(axPointA, axPointB, text) {
       else if (lvl.category === "ts") badgeClass = "badge-ts";
       else if (lvl.category === "crt") badgeClass = "badge-crt";
       else if (lvl.category === "apex") badgeClass = "badge-apex";
+      else if (lvl.category === "luap_smc") {
+        badgeClass = (lvl.sub_type === "major_idm" || lvl.sub_type === "minor_idm")
+          ? "badge-idm"
+          : (lvl.sub_type === "bos" || lvl.sub_type === "choch")
+            ? "badge-bos" : "badge-ob";
+      }
       else if (lvl.type.includes("RESISTANCE")) badgeClass = "badge-resistance";
 
       let statusClass = "tag-fresh";
@@ -3648,6 +3741,7 @@ function drawAgentLine(axPointA, axPointB, text) {
           tl: TL_ENABLED,
           liq: LIQ_ENABLED,
           crt: CRT_ENABLED,
+          luap_smc: LUAP_SMC_ENABLED,
         },
       };
       const next = MODES[mode];
@@ -3666,6 +3760,7 @@ function drawAgentLine(axPointA, axPointB, text) {
       if (toggleTL) toggleTL.checked = next.tl;
       if (toggleLIQ) toggleLIQ.checked = !!next.liq;
       if (toggleCRT) toggleCRT.checked = !!next.crt;
+      if (toggleLUAP_SMC) toggleLUAP_SMC.checked = !!next.luap_smc;
       if (mode === "apex") btnLine.click();
 
       refreshData();
@@ -3760,6 +3855,14 @@ function drawAgentLine(axPointA, axPointB, text) {
     toggleCRT.addEventListener("change", (e) => {
       if (!CRT_ENABLED) { e.target.checked = false; return; }
       state.indicators.crt = e.target.checked;
+      refreshData();
+    });
+  }
+  if (toggleLUAP_SMC) {
+    toggleLUAP_SMC.checked = state.indicators.luap_smc;
+    toggleLUAP_SMC.addEventListener("change", (e) => {
+      if (!LUAP_SMC_ENABLED) { e.target.checked = false; return; }
+      state.indicators.luap_smc = e.target.checked;
       refreshData();
     });
   }

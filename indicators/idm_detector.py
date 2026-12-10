@@ -87,6 +87,7 @@ class IDMLevel:
     rule: str = "bos"                       # "bos" | "two_candle"
     confirm_index: Optional[int] = None     # two-candle: bar that made the new HH/LL
     forming_candle_indices: List[int] = field(default_factory=list)
+    tier: str = "minor"                     # "major" (after BOS) / "minor" (before BOS) — Part 12
 
     def __repr__(self) -> str:
         if self.swept:
@@ -98,7 +99,7 @@ class IDMLevel:
         origin = self.bos_kind or ("2-candle" if self.rule == "two_candle" else "BOS")
         return (
             f"IDMLevel({self.idm_type.value} @ {self.price:.5f} "
-            f"[idx={self.formation_index}] {origin} {state})"
+            f"[idx={self.formation_index}] {origin} {state} tier={self.tier})"
         )
 
 
@@ -133,6 +134,9 @@ class IDMDetector:
         gated by the prevailing structure direction. Default True.
     ref_candle_max_bars : int
         Continuation look-ahead for the reference-candle family. Default 500.
+    pre_break_sweep : bool
+        Also keep an origin swing only when it is wick-swept before an external
+        BOS that confirms the direction. Used by Luap; off for standalone IDM.
     """
 
     def __init__(self, df: pd.DataFrame, swing_length: int = 2,
@@ -140,7 +144,8 @@ class IDMDetector:
                  show_internal: bool = True, swing_tol_atr: float = 0.05,
                  max_per_side: int = 3, atr_period: int = 14,
                  two_candle_rule: bool = True, ref_candle_rule: bool = True,
-                 ref_candle_max_bars: int = 500):
+                 ref_candle_max_bars: int = 500,
+                 pre_break_sweep: bool = False):
         self._validate(df)
         self.df = df.copy()
         self.swing_length = max(1, int(swing_length))
@@ -153,6 +158,7 @@ class IDMDetector:
         self.two_candle_rule = bool(two_candle_rule)
         self.ref_candle_rule = bool(ref_candle_rule)
         self.ref_candle_max_bars = max(1, int(ref_candle_max_bars))
+        self.pre_break_sweep = bool(pre_break_sweep)
         self._levels: List[IDMLevel] = []
 
     def detect_all(self) -> List[IDMLevel]:
@@ -175,7 +181,23 @@ class IDMDetector:
             atr_period=self.atr_period,
         ).detect_all()
 
+        # Luap marks the liquidity raid that precedes the confirming break.
+        # A one-bar fractal is intentionally used for this candidate family:
+        # the sweep + subsequent external BOS validate it, so it does not need
+        # the slower post-break pullback pivot window.
+        pre_break_pivots = (
+            find_pivots(h, l, 1) if self.pre_break_sweep else None
+        )
         for bo in bos:
+            if pre_break_pivots is not None:
+                if bo.direction == BOSDirection.BULLISH:
+                    self._anchor_prebreak_bullish(
+                        bo, [p for p in pre_break_pivots if p.is_low], l, o, c
+                    )
+                else:
+                    self._anchor_prebreak_bearish(
+                        bo, [p for p in pre_break_pivots if p.is_high], h, o, c
+                    )
             if bo.direction == BOSDirection.BULLISH:
                 self._anchor_bullish(bo, pivot_lows, l, o, c)
             else:
@@ -209,6 +231,34 @@ class IDMDetector:
 
         self._levels.sort(key=lambda lv: lv.formation_index)
         return self._levels
+
+    def _anchor_prebreak_bullish(self, bo, pivot_lows: Sequence[Pivot],
+                                 l, o, c) -> None:
+        origin = next((p for p in reversed(pivot_lows)
+                       if p.index < bo.extreme_index), None)
+        if origin is None:
+            return
+        sweep, broken = self._resolve_low(origin.price, origin.index, l, o, c)
+        if sweep is None or sweep >= bo.break_index or broken is not None:
+            return
+        self._add(
+            IDMType.IDM_LOW, IDMDirection.BULLISH, origin, sweep, None,
+            [origin.index, bo.break_index], bo,
+        )
+
+    def _anchor_prebreak_bearish(self, bo, pivot_highs: Sequence[Pivot],
+                                 h, o, c) -> None:
+        origin = next((p for p in reversed(pivot_highs)
+                       if p.index < bo.extreme_index), None)
+        if origin is None:
+            return
+        sweep, broken = self._resolve_high(origin.price, origin.index, h, o, c)
+        if sweep is None or sweep >= bo.break_index or broken is not None:
+            return
+        self._add(
+            IDMType.IDM_HIGH, IDMDirection.BEARISH, origin, sweep, None,
+            [origin.index, bo.break_index], bo,
+        )
 
     # ------------------------------------------------------------------
     # Bullish: higher low inside the up-leg that broke structure.

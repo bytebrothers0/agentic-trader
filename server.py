@@ -41,6 +41,12 @@ from config.settings import (
     IDM_SWING_LENGTH, IDM_SHOW_INTERNAL, IDM_MAX_PER_SIDE, IDM_ATR_PERIOD,
     IDM_TWO_CANDLE_RULE,
     IDM_REF_CANDLE_RULE, IDM_REF_MAX_BARS,
+    LUAP_SMC_ENABLED, LUAP_SMC_MAX_PER_SIDE, LUAP_SMC_MAX_RANGES,
+    LUAP_SMC_PART_PULLBACK, LUAP_SMC_PART_IDM, LUAP_SMC_PART_STRUCTURE,
+    LUAP_SMC_PART_ORDERFLOW, LUAP_SMC_PART_ORDERBLOCK,
+    LUAP_SMC_PART_ENG_LQD, LUAP_SMC_PART_EXTREME_POI,
+    LUAP_SMC_PART_MAJOR_MINOR, LUAP_SMC_PART_PROTECTED_WEAK,
+    LUAP_SMC_XAUUSD_H1_BOS_SWING_LENGTH, LUAP_SMC_XAUUSD_H1_IDM_SWING_LENGTH,
     LIQ_ENABLED, LIQ_SWING_LENGTH, LIQ_EQ_TOL_ATR, LIQ_EQ_MAX_BARS,
     LIQ_MIN_TOUCHES, LIQ_MAX_PER_SIDE,
     CRT_ENABLED, CRT_MIN_RANGE_ATR, CRT_MIN_SWEEP_ATR, CRT_MIN_CLOSE_BACK_ATR,
@@ -64,6 +70,7 @@ from data.mt5_loader import InsufficientHistory, MT5DataLoader
 from indicators.ts_detector import TSDetector, TSState
 from indicators.crt_detector import CRTDetector
 from indicators.idm_detector import IDMDetector
+from indicators.luap_smc_detector import LuapSMCSuite, LuapLevelType
 from indicators.liquidity_detector import LiquidityDetector
 from indicators.bos_detector import BOSDetector
 from indicators.fvg_detector import FVGDetector
@@ -401,6 +408,7 @@ def get_indicators(
     show_tl: bool = Query(True),
     show_liq: bool = Query(True),
     show_crt: bool = Query(True),
+    show_luap_smc: bool = Query(True),
 ):
     """
     Compute MSNR indicators on live MT5 data and return structured levels.
@@ -419,9 +427,20 @@ def get_indicators(
     tl_on = TL_ENABLED and show_tl
     liq_on = LIQ_ENABLED and show_liq
     crt_on = CRT_ENABLED and show_crt
+    luap_smc_on = LUAP_SMC_ENABLED and show_luap_smc
+    luap_gold_h1 = (
+        timeframe.upper() == "H1" and symbol.upper().startswith("XAUUSD")
+    )
+    luap_bos_swing_length = (
+        LUAP_SMC_XAUUSD_H1_BOS_SWING_LENGTH if luap_gold_h1 else BOS_SWING_LENGTH
+    )
+    luap_idm_swing_length = (
+        LUAP_SMC_XAUUSD_H1_IDM_SWING_LENGTH if luap_gold_h1 else IDM_SWING_LENGTH
+    )
     if (not (TS_ENABLED and show_ts) and not crt_on and not sr_on
             and not qm_on and not legacy_on and not idm_on and not bos_on
-            and not fvg_on and not ifvg_on and not ob_on and not tl_on and not liq_on):
+            and not fvg_on and not ifvg_on and not ob_on and not tl_on and not liq_on
+            and not luap_smc_on):
         try:
             loader = get_loader(symbol)
             sym = loader.resolved_symbol
@@ -746,6 +765,80 @@ def get_indicators(
                         f"IDM: {im.idm_type.value.upper()} {im.direction.value.upper()}"
                         f" after {origin}"
                     )
+                })
+
+        # 6c. Luap SMC: standalone suite (Parts 1-13), zero imports from other
+        # indicator modules. Per-part flags gate individual detectors behind the
+        # master LUAP_SMC_ENABLED switch.
+        luap_smc_levels = LuapSMCSuite(
+            df,
+            max_per_side=LUAP_SMC_MAX_PER_SIDE,
+            max_ranges=LUAP_SMC_MAX_RANGES,
+            part_pullback=LUAP_SMC_PART_PULLBACK,
+            part_idm=LUAP_SMC_PART_IDM,
+            part_structure=LUAP_SMC_PART_STRUCTURE,
+            part_orderflow=LUAP_SMC_PART_ORDERFLOW,
+            part_orderblock=LUAP_SMC_PART_ORDERBLOCK,
+            part_eng_lqd=LUAP_SMC_PART_ENG_LQD,
+            part_extreme_poi=LUAP_SMC_PART_EXTREME_POI,
+            part_major_minor=LUAP_SMC_PART_MAJOR_MINOR,
+            part_protected_weak=LUAP_SMC_PART_PROTECTED_WEAK,
+            idm_swing_length=luap_idm_swing_length,
+            # Luap uses inducements anchored to external structure breaks.
+            # Internal breaks and standalone candle-pattern families produce
+            # valid standalone signals, but clutter this leg/bias chart layer.
+            idm_show_internal=False,
+            idm_two_candle_rule=False,
+            idm_ref_candle_rule=False,
+            idm_pre_break_sweep=luap_gold_h1,
+            idm_ref_max_bars=IDM_REF_MAX_BARS,
+            bos_swing_length=luap_bos_swing_length,
+            bos_internal_length=BOS_INTERNAL_LENGTH,
+            bos_swing_tol_atr=BOS_SWING_TOL_ATR,
+        ).detect_all() if luap_smc_on else []
+        if luap_smc_on:
+            last_i = len(times_unix) - 1
+            for lvl in luap_smc_levels:
+                t_idx = min(lvl.formation_index, last_i)
+                end_idx = None
+                end_kind = lvl.end_kind
+                state = lvl.state
+                if lvl.end_index is not None:
+                    end_idx = min(lvl.end_index, last_i)
+                tier_label = "Major" if lvl.tier == "major" else "Minor"
+                if lvl.level_type in (LuapLevelType.IDM_LOW, LuapLevelType.IDM_HIGH):
+                    # Match standalone IDM family labels (2C / RC / plain IDM).
+                    type_label = lvl.label or f"{lvl.level_type.value.upper()} ({lvl.direction.value.upper()})"
+                elif lvl.level_type in (LuapLevelType.BOS, LuapLevelType.CHOCH):
+                    # Same event annotation as the standalone BOS layer.
+                    type_label = f"{lvl.label or lvl.level_type.value.upper()} ({lvl.direction.value.upper()})"
+                else:
+                    type_label = f"{lvl.level_type.value.upper()} ({lvl.direction.value.upper()}"
+                    if lvl.sub_type:
+                        type_label += f" · {lvl.sub_type}"
+                    if lvl.sub_type in ("major_idm", "minor_idm"):
+                        type_label += f" {tier_label} IDM"
+                    type_label += ")"
+                levels_data.append({
+                    "category": "luap_smc",
+                    "type": type_label,
+                    "rule": lvl.rule,
+                    "tier": lvl.tier,
+                    "sub_type": lvl.sub_type,
+                    "price": round(lvl.price, 3),
+                    "state": state,
+                    "direction": lvl.direction.value,
+                    "time": int(times_unix[t_idx]),
+                    "end_time": _end_time(end_idx),
+                    "end_kind": end_kind,
+                    "confirm_index": lvl.confirm_index,
+                    "eng_lqd": bool(lvl.eng_lqd),
+                    "forming_candle_indices": lvl.forming_candle_indices,
+                    "box_top": lvl.box_top,
+                    "box_bottom": lvl.box_bottom,
+                    "label": lvl.label,
+                    "desc": lvl.desc,
+                    "range_id": lvl.range_id,
                 })
 
         # 6b. Liquidity pools: equal highs (buy-side) / equal lows (sell-side).

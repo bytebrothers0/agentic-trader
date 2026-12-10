@@ -1013,6 +1013,10 @@ input:checked + .slider:before { transform: translateX(14px); }
 .chart-tag.tag-plain.idm { color: #ffd600; }
 .chart-tag.tag-plain.idm-2c { color: #ffab40; }
 .chart-tag.tag-plain.idm-rc { color: #d4e157; }
+.chart-tag.tag-plain.luap-x { color: #111; font-style: italic; font-weight: 600; }
+.chart-tag.tag-plain.luap-poi { color: #222; font-style: italic; font-weight: 600; }
+.chart-tag.tag-plain.luap-structure-bos,
+.chart-tag.tag-plain.luap-structure-coch { color: #111; font-style: italic; font-weight: 600; }
 .chart-tag.tag-plain.liq-eqh { color: #ff5252; }
 .chart-tag.tag-plain.liq-eql { color: #4dd0e1; }
 .chart-tag.tag-plain.crt-bull { color: #00e676; }
@@ -1196,6 +1200,7 @@ input:checked + .slider:before { transform: translateX(14px); }
 .badge-ifvg { background-color: rgba(179, 136, 255, 0.15); color: #b388ff; }
 .badge-ob { background-color: rgba(41, 98, 255, 0.15); color: #7aa2ff; }
 .badge-breaker { background-color: rgba(255, 23, 68, 0.15); color: #ff5c6c; }
+.badge-luap-smc { background-color: rgba(0, 230, 118, 0.15); color: #00e676; }
 
 /* Bot Settings drawer */
 .settings-backdrop {
