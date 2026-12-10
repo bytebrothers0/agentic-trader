@@ -60,6 +60,8 @@ document.addEventListener("DOMContentLoaded", () => {
     currentPrice: 0,
     priceLines: [],
     customRaySeries: [], // Array of lineSeries used for finite bounded rays
+    focusedLevelKey: null,
+    renderedLevelKeys: [],
     chartLabels: [], // HTML overlay tags pinned to line midpoints / right ends
     agentDrawings: [], // Agent-authored annotations {id, type, timeframe, points, style, text, reason}
     agentDrawingPreviews: [], // transient chart-tool previews, independent of persisted drawing polls
@@ -1594,6 +1596,12 @@ document.addEventListener("DOMContentLoaded", () => {
     return idx;
   }
 
+  function levelFocusKey(lvl) {
+    return [lvl.category || "", lvl.type || "", lvl.sub_type || "",
+      Number(lvl.time || 0), Number(lvl.price || 0),
+      Number(lvl.box_top || 0), Number(lvl.box_bottom || 0)].join("|");
+  }
+
   // TS span: exactly three steps — the anchor (where the range sat), the
   // sweeping candle, and ONE bar to its right (the third candle). The ray is
   // the sweep EVENT, never the outcome — it does not run until the
@@ -1650,10 +1658,11 @@ document.addEventListener("DOMContentLoaded", () => {
     ordered.forEach((lvl) => {
       const cat = lvl.category || "other";
       const used = perCat.get(cat) || 0;
-      if (used >= MAX_RAYS_PER_CATEGORY) return;
+      if (used >= MAX_RAYS_PER_CATEGORY && levelFocusKey(lvl) !== state.focusedLevelKey) return;
       perCat.set(cat, used + 1);
       visible.push(lvl);
     });
+    state.renderedLevelKeys = visible.map(levelFocusKey);
     const hidden = ordered.length - visible.length;
 
     // Short tag for the level kind (right-end label).
@@ -1760,7 +1769,7 @@ document.addEventListener("DOMContentLoaded", () => {
       [lvl.box_top, lvl.box_bottom].forEach((edgePrice) => {
         const ray = chart.addLineSeries({
           color: edge,
-          lineWidth: 1,
+          lineWidth: levelFocusKey(lvl) === state.focusedLevelKey ? 3 : 1,
           lineStyle: isLuapPoi ? LightweightCharts.LineStyle.Solid : LightweightCharts.LineStyle.Dotted,
           priceLineVisible: false,
           lastValueVisible: false,
@@ -2045,7 +2054,7 @@ document.addEventListener("DOMContentLoaded", () => {
       // Add bounded ray series
       const ray = chart.addLineSeries({
         color: color,
-        lineWidth: lineWidth,
+        lineWidth: levelFocusKey(lvl) === state.focusedLevelKey ? Math.max(3, lineWidth) : lineWidth,
         lineStyle: lineStyle,
         priceLineVisible: false,
         lastValueVisible: false,
@@ -2418,7 +2427,9 @@ function drawAgentLine(axPointA, axPointB, text) {
       const distPts = Math.abs(lvl.price - state.currentPrice).toFixed(1);
 
       html += `
-        <tr data-price="${lvl.price}">
+        <tr data-price="${lvl.price}" data-level-index="${state.levels.indexOf(lvl)}"
+            class="${levelFocusKey(lvl) === state.focusedLevelKey ? "level-row-focused" : ""}"
+            aria-selected="${levelFocusKey(lvl) === state.focusedLevelKey ? "true" : "false"}">
           <td><span class="level-badge ${badgeClass}">${lvl.type}</span></td>
           <td style="font-weight:600; color:#fff;">${lvl.price.toFixed(2)}</td>
           <td><span class="status-tag ${statusClass}">${lvl.state}</span></td>
@@ -2434,15 +2445,90 @@ function drawAgentLine(axPointA, axPointB, text) {
   function bindTableRowClicks() {
     levelsTableBody.querySelectorAll("tr").forEach((row) => {
       row.addEventListener("click", () => {
-        const p = parseFloat(row.dataset.price);
-        if (!isNaN(p)) {
-          levelsTableBody.querySelectorAll("tr").forEach(r => r.style.background = "");
-          row.style.background = "rgba(0, 229, 255, 0.15)";
-          chart.timeScale().scrollToPosition(0, true);
-        }
+        focusLevel(Number(row.dataset.levelIndex), true);
       });
     });
   }
+
+  function updateFocusedLevelRow() {
+    if (!levelsTableBody) return;
+    levelsTableBody.querySelectorAll("tr[data-level-index]").forEach((row) => {
+      const lvl = state.levels[Number(row.dataset.levelIndex)];
+      const focused = !!lvl && levelFocusKey(lvl) === state.focusedLevelKey;
+      row.classList.toggle("level-row-focused", focused);
+      row.setAttribute("aria-selected", focused ? "true" : "false");
+      if (focused) row.scrollIntoView({ block: "nearest" });
+    });
+  }
+
+  function focusLevel(index, centerChart) {
+    const lvl = state.levels && state.levels[index];
+    if (!lvl) return;
+    state.focusedLevelKey = levelFocusKey(lvl);
+    updateFocusedLevelRow();
+    renderVisualRaysAndMarkers();
+    if (!centerChart || !state.candles.length) return;
+
+    const candleIndex = candleIndexOf(Number(lvl.time));
+    const range = chart.timeScale().getVisibleLogicalRange();
+    const visibleWidth = range && Number.isFinite(range.from) && Number.isFinite(range.to)
+      ? Math.max(30, range.to - range.from) : Math.min(100, state.candles.length);
+    const half = visibleWidth / 2;
+    chart.timeScale().setVisibleLogicalRange({
+      from: Math.max(-2, candleIndex - half),
+      to: Math.min(state.candles.length + 2, candleIndex + half),
+    });
+    requestAnimationFrame(() => {
+      const candle = state.candles[candleIndex];
+      if (candle && Number.isFinite(Number(lvl.price))) {
+        chart.setCrosshairPosition(Number(lvl.price), candle.time, activeChartSeries());
+      }
+    });
+  }
+
+  function levelHitAtChartPoint(point, time) {
+    if (!point || !state.candles.length || !state.levels.length) return -1;
+    const clickedIndex = candleIndexOf(time);
+    const price = Number(activeChartSeries().coordinateToPrice(point.y));
+    if (!Number.isFinite(price)) return -1;
+    let bestIndex = -1;
+    let bestDistance = Infinity;
+    state.levels.forEach((lvl, index) => {
+      if (!state.renderedLevelKeys.includes(levelFocusKey(lvl))) return;
+      const startIndex = candleIndexOf(Number(lvl.start_time || lvl.time));
+      const startTime = Number(lvl.start_time || lvl.time);
+      const endTime = lvl.end_time && Number(lvl.end_time) > startTime
+        ? Number(lvl.end_time)
+        : state.candles[Math.min(state.candles.length - 1, startIndex + 8)].time;
+      const endIndex = candleIndexOf(endTime);
+      if (clickedIndex < startIndex - 1 || clickedIndex > endIndex + 1) return;
+
+      let distance;
+      if (lvl.box_top != null && lvl.box_bottom != null) {
+        const low = Math.min(Number(lvl.box_top), Number(lvl.box_bottom));
+        const high = Math.max(Number(lvl.box_top), Number(lvl.box_bottom));
+        distance = price >= low && price <= high
+          ? 0
+          : Math.min(Math.abs(Number(activeChartSeries().priceToCoordinate(low)) - point.y),
+              Math.abs(Number(activeChartSeries().priceToCoordinate(high)) - point.y));
+      } else {
+        const y = Number(activeChartSeries().priceToCoordinate(Number(lvl.price)));
+        if (!Number.isFinite(y)) return;
+        distance = Math.abs(y - point.y);
+      }
+      if (Number.isFinite(distance) && distance <= 10 && distance < bestDistance) {
+        bestDistance = distance;
+        bestIndex = index;
+      }
+    });
+    return bestIndex;
+  }
+
+  chart.subscribeClick((param) => {
+    if (!param || !param.point || !param.time || !state.levels.length) return;
+    const index = levelHitAtChartPoint(param.point, param.time);
+    if (index >= 0) focusLevel(index, false);
+  });
 
   // =========================================================================
   // Event Listeners & Filter Controls

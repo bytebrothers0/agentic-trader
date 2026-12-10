@@ -1525,6 +1525,7 @@ class LuapSMCSuite:
         idm_show_internal: bool = True,
         idm_two_candle_rule: bool = True,
         idm_ref_candle_rule: bool = True,
+        idm_ref_candle_only: bool = False,
         idm_pre_break_sweep: bool = False,
         idm_ref_max_bars: int = 500,
         bos_swing_length: int = 25,
@@ -1538,6 +1539,7 @@ class LuapSMCSuite:
         self.idm_show_internal = bool(idm_show_internal)
         self.idm_two_candle_rule = bool(idm_two_candle_rule)
         self.idm_ref_candle_rule = bool(idm_ref_candle_rule)
+        self.idm_ref_candle_only = bool(idm_ref_candle_only)
         self.idm_pre_break_sweep = bool(idm_pre_break_sweep)
         self.idm_ref_max_bars = max(1, int(idm_ref_max_bars))
         self.bos_swing_length = max(1, int(bos_swing_length))
@@ -1571,7 +1573,10 @@ class LuapSMCSuite:
             ref_candle_rule=self.idm_ref_candle_rule,
             ref_candle_max_bars=self.idm_ref_max_bars,
             pre_break_sweep=self.idm_pre_break_sweep,
+            bos_break_on_wick=True,
         ).detect_all()
+        if self.idm_ref_candle_only:
+            source_levels = [lv for lv in source_levels if lv.rule == "ref_candle"]
         mapped: List[LuapSMCLevel] = []
         for source in source_levels:
             direction = (LuapDirection.BULLISH
@@ -1611,10 +1616,161 @@ class LuapSMCSuite:
                 label=f"{level_type.value.upper()} ({direction.value.upper()}{suffix})",
                 desc=f"IDM: {level_type.value.upper()} {direction.value.upper()} after {origin}",
             ))
+        if self.idm_ref_candle_only:
+            external_events = BOSDetector(
+                self.df, swing_length=self.bos_swing_length,
+                internal_length=self.bos_internal_length, show_internal=False,
+                swing_tol_atr=self.bos_swing_tol_atr, break_on_wick=True,
+            ).detect_all()
+            structure_events = BOSDetector(
+                self.df, swing_length=self.bos_swing_length,
+                internal_length=self.bos_internal_length, show_internal=True,
+                swing_tol_atr=self.bos_swing_tol_atr, break_on_wick=True,
+            ).detect_all()
+            mapped = self._select_latest_h4_idm_per_bias(
+                mapped, external_events, structure_events
+            )
+            mitigated = self._h4_mitigated_countertrend_idms(
+                structure_events, external_events
+            )
+            for level in mitigated:
+                already_represented = any(
+                    item.level_type == level.level_type
+                    and item.formation_index <= level.end_index
+                    and item.formation_index >= level.formation_index
+                    for item in mapped
+                )
+                if not already_represented:
+                    mapped.append(level)
         return mapped
 
+    @staticmethod
+    def _select_latest_h4_idm_per_bias(
+        levels: List[LuapSMCLevel], external_events, structure_events,
+    ) -> List[LuapSMCLevel]:
+        """Keep the newest live reference IDM in each external-bias segment.
+
+        Swept reference levels remain as history. This removes the stack of
+        older live candle-1 candidates that the reference detector can emit
+        inside one sustained leg.
+        """
+        external = sorted(external_events, key=lambda item: item.break_index)
+        structure = sorted(structure_events, key=lambda item: item.break_index)
+        newest_active: Dict[Tuple[int, LuapLevelType], LuapSMCLevel] = {}
+        resolved: List[LuapSMCLevel] = []
+        for level in levels:
+            if level.end_kind == "swept":
+                resolved.append(level)
+                continue
+            expected = (BOSDirection.BULLISH
+                        if level.direction == LuapDirection.BULLISH
+                        else BOSDirection.BEARISH)
+            ext_segment = sum(
+                event.break_index <= level.formation_index for event in external
+            )
+            last_external_choch = next((event for event in reversed(external)
+                                        if event.break_index <= level.formation_index
+                                        and event.is_choch
+                                        and event.direction == expected), None)
+            anchor_bos = next((event for event in reversed(structure)
+                               if event.break_index <= level.formation_index
+                               and event.direction == expected
+                               and not event.is_choch
+                               and (last_external_choch is None
+                                    or event.break_index > last_external_choch.break_index)),
+                              None)
+            # After a major reversal, wait for an in-bias BOS before accepting
+            # a live pullback. This prevents pre-bias highs such as Nov 15 20:00
+            # from surviving alongside the valid Nov 17 12:00 pullback.
+            if last_external_choch is not None and anchor_bos is None:
+                continue
+            segment = anchor_bos.break_index if anchor_bos is not None else -1
+            key = (ext_segment * (len(structure) + 1) + segment,
+                   level.level_type)
+            prev = newest_active.get(key)
+            if prev is None or level.formation_index > prev.formation_index:
+                newest_active[key] = level
+        return sorted(
+            [*resolved, *newest_active.values()],
+            key=lambda level: level.formation_index,
+        )
+
+    def _h4_mitigated_countertrend_idms(
+        self, structure_events, external_events,
+    ) -> List[LuapSMCLevel]:
+        """Turn a taken countertrend CHoCH swing into a mitigated Luap IDM.
+
+        On the H4 chart an opposing internal CHoCH takes the pullback swing's
+        liquidity. Count its wick/body break as mitigation, then require price
+        to produce another structure break in the external bias before the
+        IDM is accepted.
+        """
+        if not external_events:
+            return []
+        external = sorted(external_events, key=lambda item: item.break_index)
+        ordered = sorted(structure_events, key=lambda item: item.break_index)
+        result_by_leg: Dict[Tuple[int, int, LuapLevelType], LuapSMCLevel] = {}
+        for event in ordered:
+            if not event.internal or not event.is_choch:
+                continue
+            bias_event = next((item for item in reversed(external)
+                               if item.break_index < event.break_index), None)
+            if bias_event is None or bias_event.direction == event.direction:
+                continue
+            continuation = next((item for item in ordered
+                                 if item.break_index > event.break_index
+                                 and item.direction == bias_event.direction), None)
+            next_external = next((item for item in external
+                                  if item.break_index > bias_event.break_index), None)
+            if continuation is None:
+                continue
+            if next_external is not None:
+                opposing_external = next((item for item in external
+                                          if item.break_index > bias_event.break_index
+                                          and item.direction != bias_event.direction), None)
+                if (opposing_external is not None
+                        and continuation.break_index >= opposing_external.break_index):
+                    continue
+
+            bearish_bias = bias_event.direction == BOSDirection.BEARISH
+            level_type = (LuapLevelType.IDM_HIGH if bearish_bias
+                          else LuapLevelType.IDM_LOW)
+            direction = (LuapDirection.BEARISH if bearish_bias
+                         else LuapDirection.BULLISH)
+            level = LuapSMCLevel(
+                level_type=level_type,
+                direction=direction,
+                price=float(event.price),
+                time=_bar_time(self.df, event.extreme_index),
+                formation_index=event.extreme_index,
+                confirm_index=event.break_index,
+                end_index=event.break_index,
+                end_kind="swept",
+                state="SWEPT",
+                sub_type="mitigated_pullback",
+                rule="luap_pullback",
+                forming_candle_indices=[event.extreme_index, event.break_index,
+                                        continuation.break_index],
+                label=f"{level_type.value.upper()} ({direction.value.upper()})",
+                desc=(f"IDM: {level_type.value.upper()} {direction.value.upper()} "
+                      "mitigated by countertrend CHoCH before continuation"),
+            )
+            bias_segment = sum(
+                item.break_index <= event.break_index for item in external
+            )
+            anchor_bos = next((item for item in reversed(ordered)
+                               if item.break_index < event.break_index
+                               and item.direction == bias_event.direction
+                               and not item.is_choch), None)
+            leg_anchor = anchor_bos.break_index if anchor_bos else bias_event.break_index
+            key = (bias_segment, leg_anchor, level_type)
+            previous = result_by_leg.get(key)
+            if previous is None or event.break_index > previous.end_index:
+                result_by_leg[key] = level
+        return sorted(result_by_leg.values(), key=lambda item: item.formation_index)
+
     def _detect_bos_events(self) -> List[LuapSMCLevel]:
-        """Map standalone external BOS/CHoCH events; Luap hides internal events."""
+        """Map external BOS/CHoCH events using Luap's wick-break rule."""
         if not self.flags["structure"] or len(self.df) < 2:
             return []
         source_levels = BOSDetector(
@@ -1623,6 +1779,7 @@ class LuapSMCSuite:
             internal_length=self.bos_internal_length,
             show_internal=False,
             swing_tol_atr=self.bos_swing_tol_atr,
+            break_on_wick=True,
         ).detect_all()
         mapped: List[LuapSMCLevel] = []
         for source in source_levels:

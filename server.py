@@ -431,6 +431,9 @@ def get_indicators(
     luap_gold_h1 = (
         timeframe.upper() == "H1" and symbol.upper().startswith("XAUUSD")
     )
+    luap_gold_h4 = (
+        timeframe.upper() == "H4" and symbol.upper().startswith("XAUUSD")
+    )
     luap_bos_swing_length = (
         LUAP_SMC_XAUUSD_H1_BOS_SWING_LENGTH if luap_gold_h1 else BOS_SWING_LENGTH
     )
@@ -784,12 +787,13 @@ def get_indicators(
             part_major_minor=LUAP_SMC_PART_MAJOR_MINOR,
             part_protected_weak=LUAP_SMC_PART_PROTECTED_WEAK,
             idm_swing_length=luap_idm_swing_length,
-            # Luap uses inducements anchored to external structure breaks.
-            # Internal breaks and standalone candle-pattern families produce
-            # valid standalone signals, but clutter this leg/bias chart layer.
+            # Keep Luap's tuned Gold H1 IDM family. On Gold H4, use only the
+            # reference-candle pullback pattern so lower inside pivots do not
+            # replace the candle-1 level shown in the user's setup.
             idm_show_internal=False,
             idm_two_candle_rule=False,
-            idm_ref_candle_rule=False,
+            idm_ref_candle_rule=luap_gold_h4,
+            idm_ref_candle_only=luap_gold_h4,
             idm_pre_break_sweep=luap_gold_h1,
             idm_ref_max_bars=IDM_REF_MAX_BARS,
             bos_swing_length=luap_bos_swing_length,

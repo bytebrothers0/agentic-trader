@@ -135,8 +135,9 @@ class IDMDetector:
     ref_candle_max_bars : int
         Continuation look-ahead for the reference-candle family. Default 500.
     pre_break_sweep : bool
-        Also keep an origin swing only when it is wick-swept before an external
-        BOS that confirms the direction. Used by Luap; off for standalone IDM.
+        Also keep a pullback origin when its level is mitigated before an
+        external BOS that confirms the direction. A wick sweep or body-through
+        both count. Used by Luap; off for standalone IDM.
     """
 
     def __init__(self, df: pd.DataFrame, swing_length: int = 2,
@@ -145,7 +146,8 @@ class IDMDetector:
                  max_per_side: int = 3, atr_period: int = 14,
                  two_candle_rule: bool = True, ref_candle_rule: bool = True,
                  ref_candle_max_bars: int = 500,
-                 pre_break_sweep: bool = False):
+                 pre_break_sweep: bool = False,
+                 bos_break_on_wick: bool = False):
         self._validate(df)
         self.df = df.copy()
         self.swing_length = max(1, int(swing_length))
@@ -159,6 +161,7 @@ class IDMDetector:
         self.ref_candle_rule = bool(ref_candle_rule)
         self.ref_candle_max_bars = max(1, int(ref_candle_max_bars))
         self.pre_break_sweep = bool(pre_break_sweep)
+        self.bos_break_on_wick = bool(bos_break_on_wick)
         self._levels: List[IDMLevel] = []
 
     def detect_all(self) -> List[IDMLevel]:
@@ -179,6 +182,7 @@ class IDMDetector:
             show_internal=self.show_internal,
             swing_tol_atr=self.swing_tol_atr,
             atr_period=self.atr_period,
+            break_on_wick=self.bos_break_on_wick,
         ).detect_all()
 
         # Luap marks the liquidity raid that precedes the confirming break.
@@ -223,7 +227,8 @@ class IDMDetector:
                     bos_internal_length=self.bos_internal_length,
                     show_internal=self.show_internal,
                     swing_tol_atr=self.swing_tol_atr,
-                    atr_period=self.atr_period).detect_all():
+                    atr_period=self.atr_period,
+                    bos_break_on_wick=self.bos_break_on_wick).detect_all():
                 if (lv.idm_type, lv.formation_index) in keys:
                     continue
                 self._levels.append(lv)
@@ -234,29 +239,41 @@ class IDMDetector:
 
     def _anchor_prebreak_bullish(self, bo, pivot_lows: Sequence[Pivot],
                                  l, o, c) -> None:
-        origin = next((p for p in reversed(pivot_lows)
-                       if p.index < bo.extreme_index), None)
-        if origin is None:
+        candidates = []
+        for pivot in pivot_lows:
+            if pivot.index >= bo.extreme_index:
+                break
+            sweep, broken = self._resolve_low(pivot.price, pivot.index, l, o, c)
+            mitigation = sweep if sweep is not None else broken
+            if mitigation is not None and mitigation < bo.break_index:
+                candidates.append((mitigation, pivot))
+        if not candidates:
             return
-        sweep, broken = self._resolve_low(origin.price, origin.index, l, o, c)
-        if sweep is None or sweep >= bo.break_index or broken is not None:
-            return
+        # Keep one inducement for the leg: the pullback liquidity taken most
+        # recently before the confirming BOS. This prevents a later, weaker
+        # pivot from replacing an earlier pullback whose level is mitigated
+        # later (including by a candle body).
+        mitigation, origin = max(candidates, key=lambda item: (item[0], item[1].index))
         self._add(
-            IDMType.IDM_LOW, IDMDirection.BULLISH, origin, sweep, None,
+            IDMType.IDM_LOW, IDMDirection.BULLISH, origin, mitigation, None,
             [origin.index, bo.break_index], bo,
         )
 
     def _anchor_prebreak_bearish(self, bo, pivot_highs: Sequence[Pivot],
                                  h, o, c) -> None:
-        origin = next((p for p in reversed(pivot_highs)
-                       if p.index < bo.extreme_index), None)
-        if origin is None:
+        candidates = []
+        for pivot in pivot_highs:
+            if pivot.index >= bo.extreme_index:
+                break
+            sweep, broken = self._resolve_high(pivot.price, pivot.index, h, o, c)
+            mitigation = sweep if sweep is not None else broken
+            if mitigation is not None and mitigation < bo.break_index:
+                candidates.append((mitigation, pivot))
+        if not candidates:
             return
-        sweep, broken = self._resolve_high(origin.price, origin.index, h, o, c)
-        if sweep is None or sweep >= bo.break_index or broken is not None:
-            return
+        mitigation, origin = max(candidates, key=lambda item: (item[0], item[1].index))
         self._add(
-            IDMType.IDM_HIGH, IDMDirection.BEARISH, origin, sweep, None,
+            IDMType.IDM_HIGH, IDMDirection.BEARISH, origin, mitigation, None,
             [origin.index, bo.break_index], bo,
         )
 
@@ -621,7 +638,8 @@ class RefCandleIDMDetector:
     def __init__(self, df: pd.DataFrame, max_per_side: int = 3,
                  max_bars: int = 500, bos_swing_length: int = 25,
                  bos_internal_length: int = 3, show_internal: bool = True,
-                 swing_tol_atr: float = 0.05, atr_period: int = 14):
+                 swing_tol_atr: float = 0.05, atr_period: int = 14,
+                 bos_break_on_wick: bool = False):
         IDMDetector._validate(df)
         self.df = df.copy()
         self.max_per_side = max(1, int(max_per_side))
@@ -631,6 +649,7 @@ class RefCandleIDMDetector:
         self.show_internal = show_internal
         self.swing_tol_atr = swing_tol_atr
         self.atr_period = atr_period
+        self.bos_break_on_wick = bool(bos_break_on_wick)
         self._levels: List[IDMLevel] = []
 
     def detect_all(self) -> List[IDMLevel]:
@@ -650,6 +669,7 @@ class RefCandleIDMDetector:
             show_internal=self.show_internal,
             swing_tol_atr=self.swing_tol_atr,
             atr_period=self.atr_period,
+            break_on_wick=self.bos_break_on_wick,
         ).detect_all()
         dirs = _structure_direction(n, bos)
 

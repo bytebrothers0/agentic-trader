@@ -10,7 +10,9 @@ Ported from the Mxwll suite (AETHER/Fatich Pine):
     misses these). A swing prints only on a state FLIP, and each new swing
     re-arms its level (one-shot per level).
   Structure: CLOSE through the last swing high/low fires. Wick-only crosses
-    never count. Break with the trend state = BOS, against it = CHoCH.
+    never count by default. ``break_on_wick=True`` lets Luap count a wick
+    through the same level without changing the standalone default. Break with
+    the trend state = BOS, against it = CHoCH.
   Range levels: a break is also armed against the highest swing high (or
     lowest swing low) since the last break on that side. A shallow pullback
     pivots a *lower* high, which must not erase the range high the market
@@ -45,7 +47,7 @@ class BOSLevel:
     direction: BOSDirection
     price: float                  # swing high/low that was broken
     extreme_index: int            # iloc of the swing bar
-    break_index: int              # iloc of the close-through bar
+    break_index: int              # iloc of the bar that took the level
     candle_time: pd.Timestamp     # time of the break bar
     is_choch: bool = False
     internal: bool = False        # internal (minor) layer vs external (major)
@@ -87,11 +89,16 @@ class BOSDetector:
         Default 0.05.
     atr_period : int
         ATR lookback for the tolerance band. Default 14.
+    break_on_wick : bool
+        Confirm a level when price wicks through it, even if the candle closes
+        back on the original side. Default False; Luap opts in while the
+        standalone BOS indicator keeps its close-through behavior.
     """
 
     def __init__(self, df: pd.DataFrame, swing_length: int = 25,
                  internal_length: int = 3, show_internal: bool = True,
-                 swing_tol_atr: float = 0.05, atr_period: int = 14):
+                 swing_tol_atr: float = 0.05, atr_period: int = 14,
+                 break_on_wick: bool = False):
         self._validate(df)
         self.df = df.copy()
         self.swing_length = swing_length
@@ -99,6 +106,7 @@ class BOSDetector:
         self.show_internal = show_internal
         self.swing_tol_atr = swing_tol_atr
         self.atr_period = atr_period
+        self.break_on_wick = bool(break_on_wick)
         self._atr = self._compute_atr()
         self._levels: List[BOSLevel] = []
 
@@ -150,7 +158,7 @@ class BOSDetector:
                     intra = 1
                     dn = (float(l[cand]), cand)
                     downside = 1
-            # Then close-through crosses (one-shot per level).
+            # Then close-through or wick-through crosses (one-shot per level).
             #
             # Two kinds of bullish level sit overhead: the last swing high
             # (the pullback high a CHoCH takes out) and the range high (the
@@ -160,10 +168,16 @@ class BOSDetector:
             # the nearer swing is reported, exactly as the pivot-only state
             # machine did, and the range take is flagged so structure
             # consumers that track pivots (the IDM gate) can ignore it.
-            taken_up = (up if (up is not None and upside
-                               and c[t - 1] <= up[0] < c[t]) else None)
-            taken_hi = (hi_ext if (hi_ext is not None
-                                   and c[t - 1] <= hi_ext[0] < c[t]) else None)
+            if self.break_on_wick:
+                taken_up = (up if (up is not None and upside
+                                   and h[t - 1] <= up[0] < h[t]) else None)
+                taken_hi = (hi_ext if (hi_ext is not None
+                                       and h[t - 1] <= hi_ext[0] < h[t]) else None)
+            else:
+                taken_up = (up if (up is not None and upside
+                                   and c[t - 1] <= up[0] < c[t]) else None)
+                taken_hi = (hi_ext if (hi_ext is not None
+                                       and c[t - 1] <= hi_ext[0] < c[t]) else None)
             if taken_up is not None or taken_hi is not None:
                 if taken_up is not None:
                     lvl, from_range = taken_up, False
@@ -192,10 +206,16 @@ class BOSDetector:
                 # Armed under the close (gap/flip): it can never print a
                 # cross, so retire it rather than reviving it much later.
                 hi_ext = None
-            taken_dn = (dn if (dn is not None and downside
-                               and c[t - 1] >= dn[0] > c[t]) else None)
-            taken_lo = (lo_ext if (lo_ext is not None
-                                   and c[t - 1] >= lo_ext[0] > c[t]) else None)
+            if self.break_on_wick:
+                taken_dn = (dn if (dn is not None and downside
+                                   and l[t - 1] >= dn[0] > l[t]) else None)
+                taken_lo = (lo_ext if (lo_ext is not None
+                                       and l[t - 1] >= lo_ext[0] > l[t]) else None)
+            else:
+                taken_dn = (dn if (dn is not None and downside
+                                   and c[t - 1] >= dn[0] > c[t]) else None)
+                taken_lo = (lo_ext if (lo_ext is not None
+                                       and c[t - 1] >= lo_ext[0] > c[t]) else None)
             if taken_dn is not None or taken_lo is not None:
                 if taken_dn is not None:
                     lvl, from_range = taken_dn, False

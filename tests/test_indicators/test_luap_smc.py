@@ -35,6 +35,7 @@ from indicators.luap_smc_detector import (
     LuapLevelType,
     LuapDirection,
 )
+from indicators.bos_detector import BOSDetector, BOSDirection, BOSLevel
 
 
 # ---------------------------------------------------------------------------
@@ -157,6 +158,81 @@ def test_luap_idm_mapping_matches_standalone_idm_logic_and_lifecycle():
     assert idm.end_kind == "active"
 
 
+def test_luap_reference_candle_mode_uses_only_the_shown_pullback_pattern():
+    rows = [
+        _r(99, 99.5, 97.5, 98), _r(98, 98.5, 96, 96.5),
+        _r(96.5, 97, 94, 96), _r(96, 99.5, 95.5, 99),
+        _r(99, 102, 98.5, 101.5), _r(101.5, 104, 101, 103.5),
+        _r(103.5, 106, 103, 105.6), _r(105.6, 105.8, 103.4, 104),
+        _r(104, 104.5, 101.5, 102), _r(102, 104.5, 101.9, 104.2),
+        _r(104.2, 107.5, 103.9, 107), _r(107, 108, 106.5, 107.5),
+        _r(107.5, 107.8, 105, 105.5), _r(105.5, 106, 103, 103.5),
+        _r(103.5, 106, 103, 105.5), _r(105.5, 109.5, 105, 109),
+        _r(109, 110, 108.5, 109.5), _r(109.5, 110, 107, 107.5),
+        _r(107.5, 108, 102, 102.5),
+    ]
+    suite = LuapSMCSuite(
+        _df(rows), idm_show_internal=False, idm_two_candle_rule=False,
+        idm_ref_candle_rule=True, idm_ref_candle_only=True,
+        bos_swing_length=2, bos_internal_length=2, bos_swing_tol_atr=0,
+    )
+
+    levels = suite._detect_idm_levels()
+
+    assert levels
+    assert {level.rule for level in levels} == {"ref_candle"}
+    assert any(level.price == 103.0 and level.formation_index == 13
+               for level in levels)
+
+
+def test_h4_idm_filter_keeps_latest_active_pullback_per_bias_segment():
+    rows = [_r(10, 11, 9, 10) for _ in range(8)]
+    suite = LuapSMCSuite(_df(rows), idm_ref_candle_only=True)
+    ext = [
+        BOSLevel(BOSDirection.BEARISH, 8, 0, 3, _df(rows).index[3]),
+    ]
+    candidates = [
+        LuapSMCLevel(LuapLevelType.IDM_HIGH, LuapDirection.BEARISH,
+                     12.0, 1, 1, rule="ref_candle"),
+        LuapSMCLevel(LuapLevelType.IDM_HIGH, LuapDirection.BEARISH,
+                     11.0, 4, 4, rule="ref_candle"),
+        LuapSMCLevel(LuapLevelType.IDM_HIGH, LuapDirection.BEARISH,
+                     10.5, 6, 6, rule="ref_candle"),
+    ]
+
+    selected = suite._select_latest_h4_idm_per_bias(candidates, ext, ext)
+
+    assert [(x.formation_index, x.price) for x in selected] == [
+        (1, 12.0), (6, 10.5),
+    ]
+
+
+def test_h4_countertrend_choch_is_swept_idm_only_after_bias_resumes():
+    rows = [
+        _r(10, 11, 9, 10), _r(10, 12, 9, 11),
+        _r(11, 11.5, 8, 9), _r(9, 10, 7, 8),
+        _r(8, 10, 7, 9), _r(9, 9.5, 6, 7),
+    ]
+    suite = LuapSMCSuite(_df(rows), idm_ref_candle_only=True)
+    ext = [BOSLevel(BOSDirection.BEARISH, 8, 0, 2, _df(rows).index[2])]
+    events = [
+        BOSLevel(BOSDirection.BULLISH, 10, 1, 3, _df(rows).index[3],
+                 is_choch=True, internal=True),
+        BOSLevel(BOSDirection.BEARISH, 7, 3, 5, _df(rows).index[5],
+                 internal=True),
+    ]
+
+    levels = suite._h4_mitigated_countertrend_idms(events, ext)
+
+    assert len(levels) == 1
+    assert levels[0].level_type == LuapLevelType.IDM_HIGH
+    assert levels[0].direction == LuapDirection.BEARISH
+    assert levels[0].price == 10
+    assert levels[0].formation_index == 1
+    assert levels[0].end_index == 3
+    assert levels[0].end_kind == "swept"
+
+
 def test_luap_bos_mapping_matches_standalone_and_hides_internal_events():
     rows = [
         _r(100, 102, 99, 101), _r(101, 105, 100, 104),
@@ -180,6 +256,47 @@ def test_luap_bos_mapping_matches_standalone_and_hides_internal_events():
     assert bos.sub_type == "bos"
     assert bos.label == "BOS"
     assert not any(lv.label.startswith("I-") for lv in levels)
+
+
+def test_luap_counts_wick_breaks_without_changing_standalone_bos():
+    rows = [
+        _r(100, 102, 99, 101), _r(101, 105, 100, 104),
+        _r(104, 103, 101, 102), _r(102, 104, 101, 103),
+        _r(103, 106, 102, 104),  # wick above 105, closes back below
+    ]
+    df = _df(rows)
+
+    # The standalone indicator retains its close-through-only behavior.
+    assert BOSDetector(df, swing_length=2, show_internal=False,
+                       swing_tol_atr=0).detect_all() == []
+
+    levels = LuapSMCSuite(
+        df, bos_swing_length=2, bos_internal_length=2,
+        bos_swing_tol_atr=0,
+    )._detect_bos_events()
+
+    assert len(levels) == 1
+    assert levels[0].level_type == LuapLevelType.BOS
+    assert levels[0].direction == LuapDirection.BULLISH
+    assert levels[0].price == 105
+    assert levels[0].formation_index == 1
+    assert levels[0].confirm_index == 4
+
+    bearish_df = _df([
+        _r(100, 102, 99, 101), _r(101, 105, 100, 104),
+        _r(104, 106, 103, 105), _r(105, 105.5, 102, 102.5),
+        _r(102.5, 103, 99.5, 100),
+        _r(100, 100.5, 97, 99.5),  # wick below 99, closes back above
+    ])
+    assert BOSDetector(bearish_df, swing_length=2, show_internal=False,
+                       swing_tol_atr=0).detect_all() == []
+    bearish_levels = LuapSMCSuite(
+        bearish_df, bos_swing_length=2, bos_internal_length=2,
+        bos_swing_tol_atr=0,
+    )._detect_bos_events()
+    assert len(bearish_levels) == 1
+    assert bearish_levels[0].direction == LuapDirection.BEARISH
+    assert bearish_levels[0].confirm_index == 5
 
 
 def test_luap_suite_emits_only_poi_idm_and_external_structure_without_range_boxes():

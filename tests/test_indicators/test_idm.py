@@ -10,9 +10,12 @@ False``) so the Luap families don't pollute the assertions; see
 ``test_luap_idm.py`` and ``test_ref_candle_idm.py``.
 """
 import pandas as pd
+from types import SimpleNamespace
 
 from indicators.idm_detector import (IDMDetector, IDMLevel, IDMDirection,
                                      IDMType, _cap_per_side)
+from indicators.bos_detector import BOSDirection
+from indicators.swings import Pivot
 
 
 def _df(rows):
@@ -126,11 +129,16 @@ def test_prebreak_origin_is_not_kept_without_a_following_bos():
     assert not any(level.price == 94.0 for level in levels)
 
 
-def test_prebreak_body_close_through_invalidates_origin_instead_of_sweeping_it():
+def test_prebreak_body_close_through_counts_as_mitigated_origin():
     rows = [dict(row) for row in BULL_ROWS]
     rows[9].update(low=93.5, close=93.0)
     levels = _lows(_df(rows), pre_break_sweep=True)
-    assert not any(level.price == 94.0 for level in levels)
+    origin_idm = next(level for level in levels if level.price == 94.0)
+    assert origin_idm.formation_index == 2
+    assert origin_idm.swept is True
+    assert origin_idm.sweep_index == 9
+    assert origin_idm.broken is False
+    assert origin_idm.bos_break_index == 10
 
 
 def test_prebreak_swept_origin_mirrors_for_bearish_bos():
@@ -142,6 +150,39 @@ def test_prebreak_swept_origin_mirrors_for_bearish_bos():
     assert origin_idm.swept is True
     assert origin_idm.sweep_index == 9
     assert origin_idm.bos_break_index > origin_idm.sweep_index
+
+
+def test_prebreak_uses_latest_mitigated_pullback_not_latest_pivot():
+    rows = [
+        {"open": 8.0, "high": 8.5, "low": 7.0, "close": 8.0}
+        for _ in range(10)
+    ]
+    # The later, lower pivot at 3 is wicked through at 5. The earlier,
+    # higher pullback at 1 is body-mitigated at 7, before the BOS at 9.
+    rows[5].update(open=8.0, high=9.5, close=8.5)
+    rows[7].update(open=10.2, high=10.5, close=10.3)
+    detector = _det(_df(rows), pre_break_sweep=True)
+    bo = SimpleNamespace(
+        direction=BOSDirection.BEARISH,
+        extreme_index=4,
+        break_index=9,
+        price=7.0,
+        kind="BOS",
+    )
+    detector._anchor_prebreak_bearish(
+        bo,
+        [Pivot(index=1, price=10.0, kind="high"),
+         Pivot(index=3, price=9.0, kind="high")],
+        detector.df["high"].values,
+        detector.df["open"].values,
+        detector.df["close"].values,
+    )
+    assert len(detector.levels) == 1
+    selected = detector.levels[0]
+    assert selected.price == 10.0
+    assert selected.formation_index == 1
+    assert selected.swept is True
+    assert selected.sweep_index == 7
 
 
 def test_body_close_through_is_broken_not_swept():
