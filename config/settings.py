@@ -142,9 +142,11 @@ LUAP_SMC_ENABLED = True          # master switch, gated like IDM_ENABLED
 LUAP_SMC_MAX_PER_SIDE = 8        # cap swept/broken history per direction (newest kept)
 LUAP_SMC_MAX_RANGES = 2          # keep only the two most recent dealing ranges
 # Gold H1 Luap tuning from the reference chart: use the supported 50-bar
-# external swing and a 3-bar IDM pivot. Other symbols/timeframes keep defaults.
+# external swing and a 3-bar IDM pivot. Gold H4 uses 12 bars (48 hours), close
+# to H1's 50-hour structure window so sensitivity stays comparable by elapsed time.
 LUAP_SMC_XAUUSD_H1_BOS_SWING_LENGTH = 50
 LUAP_SMC_XAUUSD_H1_IDM_SWING_LENGTH = 3
+LUAP_SMC_XAUUSD_H4_BOS_SWING_LENGTH = 12
 
 # Luap SMC — per-part toggle flags, all gated behind LUAP_SMC_ENABLED.
 LUAP_SMC_PART_PULLBACK = True    # Part 1  — valid pullback identification

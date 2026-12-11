@@ -8,6 +8,13 @@
         "environment": {
           "OPEN_COMPUTER_USE_ALLOW_GLOBAL_POINTER_FALLBACKS": "1"
         }
+      },
+      "playwright": {
+        "type": "local",
+        "command": ["npx", "-y", "@playwright/mcp@latest"],
+        "environment": {
+          "PLAYWRIGHT_MCP_OUTPUT_DIR": ".playwright-mcp"
+        }
       }
     }
   }

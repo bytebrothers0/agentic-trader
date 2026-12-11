@@ -47,6 +47,7 @@ from config.settings import (
     LUAP_SMC_PART_ENG_LQD, LUAP_SMC_PART_EXTREME_POI,
     LUAP_SMC_PART_MAJOR_MINOR, LUAP_SMC_PART_PROTECTED_WEAK,
     LUAP_SMC_XAUUSD_H1_BOS_SWING_LENGTH, LUAP_SMC_XAUUSD_H1_IDM_SWING_LENGTH,
+    LUAP_SMC_XAUUSD_H4_BOS_SWING_LENGTH,
     LIQ_ENABLED, LIQ_SWING_LENGTH, LIQ_EQ_TOL_ATR, LIQ_EQ_MAX_BARS,
     LIQ_MIN_TOUCHES, LIQ_MAX_PER_SIDE,
     CRT_ENABLED, CRT_MIN_RANGE_ATR, CRT_MIN_SWEEP_ATR, CRT_MIN_CLOSE_BACK_ATR,
@@ -435,7 +436,9 @@ def get_indicators(
         timeframe.upper() == "H4" and symbol.upper().startswith("XAUUSD")
     )
     luap_bos_swing_length = (
-        LUAP_SMC_XAUUSD_H1_BOS_SWING_LENGTH if luap_gold_h1 else BOS_SWING_LENGTH
+        LUAP_SMC_XAUUSD_H1_BOS_SWING_LENGTH if luap_gold_h1
+        else LUAP_SMC_XAUUSD_H4_BOS_SWING_LENGTH if luap_gold_h4
+        else BOS_SWING_LENGTH
     )
     luap_idm_swing_length = (
         LUAP_SMC_XAUUSD_H1_IDM_SWING_LENGTH if luap_gold_h1 else IDM_SWING_LENGTH

@@ -432,7 +432,73 @@ def test_each_idm_mitigation_authorizes_only_one_bos(monkeypatch):
     assert all(level.level_type == LuapLevelType.BOS for level in levels)
 
 
-def test_newer_unmitigated_idm_blocks_an_older_mitigation(monkeypatch):
+def test_luap_prefers_idm_confirmed_range_swing_over_interim_pivot(monkeypatch):
+    rows = [_r(100, 105, 90, 100) for _ in range(12)]
+    rows[4] = _r(100, 112, 92, 105)  # IDM mitigation and confirmed range low
+    df = _df(rows)
+    candidates = [
+        BOSLevel(BOSDirection.BEARISH, 95, 8, 10, df.index[10]),
+        BOSLevel(BOSDirection.BEARISH, 90, 4, 11, df.index[11],
+                 from_range=True),
+    ]
+
+    class CandidateDetector:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def detect_all(self):
+            return candidates
+
+    monkeypatch.setattr(luap_detector_module, "BOSDetector", CandidateDetector)
+    idm = LuapSMCLevel(
+        LuapLevelType.IDM_HIGH, LuapDirection.BEARISH,
+        110, 1, 1, confirm_index=2,
+    )
+
+    levels = LuapStructureDetector(df, idms=[idm]).detect()
+
+    assert len(levels) == 1
+    assert levels[0].price == 90
+    assert levels[0].formation_index == 4
+    assert levels[0].confirm_index == 11
+
+
+def test_idm_confirmed_on_prior_break_bar_can_authorize_next_break(monkeypatch):
+    rows = [_r(100, 105, 99, 102) for _ in range(10)]
+    rows[3] = _r(102, 104, 98, 101)  # mitigation of first IDM
+    rows[6] = _r(101, 103, 97, 100)  # mitigation of next-leg IDM
+    df = _df(rows)
+    candidates = [
+        BOSLevel(BOSDirection.BULLISH, 105, 1, 4, df.index[4]),
+        BOSLevel(BOSDirection.BULLISH, 106, 5, 8, df.index[8]),
+    ]
+
+    class CandidateDetector:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def detect_all(self):
+            return candidates
+
+    monkeypatch.setattr(luap_detector_module, "BOSDetector", CandidateDetector)
+    idms = [
+        LuapSMCLevel(LuapLevelType.IDM_LOW, LuapDirection.BULLISH,
+                     100, 0, 1, confirm_index=2),
+        # This next-leg IDM is formed/confirmed on the prior BOS bar. It can
+        # authorize a later break only after its own subsequent mitigation.
+        LuapSMCLevel(LuapLevelType.IDM_LOW, LuapDirection.BULLISH,
+                     98, 4, 4, confirm_index=4),
+    ]
+
+    levels = LuapStructureDetector(df, idms=idms).detect()
+
+    assert [level.confirm_index for level in levels] == [4, 8]
+
+
+def test_newer_unmitigated_idm_does_not_block_older_mitigation(monkeypatch):
+    """A newer unmitigated IDM must NOT block an older, already-mitigated IDM
+    from authorizing a BOS. The older mitigation wins (PRD Section 10,
+    anchor-first pipeline)."""
     rows = [
         _r(100, 102, 99, 101), _r(101, 105, 100, 104),
         _r(104, 103, 101, 102), _r(102, 103, 99, 101.5),
@@ -451,13 +517,18 @@ def test_newer_unmitigated_idm_blocks_an_older_mitigation(monkeypatch):
 
     monkeypatch.setattr(luap_detector_module, "BOSDetector", CandidateDetector)
     idms = [
+        # Older IDM: mitigated at idx 3 (low 99 < 100), before BOS break at 6.
         LuapSMCLevel(LuapLevelType.IDM_LOW, LuapDirection.BULLISH,
                      100, 0, 1, confirm_index=2),
+        # Newer IDM: not mitigated before break at 6 (should not block).
         LuapSMCLevel(LuapLevelType.IDM_LOW, LuapDirection.BULLISH,
                      95, 0, 4, confirm_index=4),
     ]
 
-    assert LuapStructureDetector(df, idms=idms).detect() == []
+    levels = LuapStructureDetector(df, idms=idms).detect()
+    assert len(levels) == 1
+    assert levels[0].level_type == LuapLevelType.BOS
+    assert levels[0].confirm_index == 6
 
 
 def test_choch_requires_mitigation_of_the_reversed_legs_idm(monkeypatch):
@@ -479,9 +550,11 @@ def test_choch_requires_mitigation_of_the_reversed_legs_idm(monkeypatch):
             return [candidate]
 
     monkeypatch.setattr(luap_detector_module, "BOSDetector", CandidateDetector)
+    # IDM point is distinct from the candidate swing (idx 0 vs idx 1): a
+    # candidate breaking its own IDM point is mitigation, not a CHoCH.
     idm = LuapSMCLevel(
         LuapLevelType.IDM_LOW, LuapDirection.BULLISH,
-        100, 0, 1, confirm_index=2,
+        100, 0, 0, confirm_index=2,
     )
 
     levels = LuapStructureDetector(df, idms=[idm]).detect()
@@ -490,6 +563,341 @@ def test_choch_requires_mitigation_of_the_reversed_legs_idm(monkeypatch):
     assert levels[0].level_type == LuapLevelType.CHOCH
     assert levels[0].direction == LuapDirection.BEARISH
     assert levels[0].confirm_index == 4
+
+
+def test_idm_breaking_its_own_level_is_mitigation_not_choch(monkeypatch):
+    """A candidate whose swing IS the IDM cannot be a CHoCH/BOS.
+
+    Mirrors H4 4082.907: a bearish IDM_HIGH is the dealing-range pullback
+    extreme. Price breaking that level mitigates the IDM (confirming the
+    leg's swing low); it is not a bullish CHoCH at the same level. The
+    mitigation stays available for the later bearish BOS that breaks the
+    confirmed swing low.
+    """
+    rows = [_r(100, 105, 95, 100) for _ in range(14)]
+    rows[8] = _r(100, 112, 95, 110)  # breaks/mitigates IDM 110 at idx 8
+    df = _df(rows)
+    candidates = [
+        # Self-break: the CHoCH level/extreme is the IDM itself.
+        BOSLevel(BOSDirection.BULLISH, 110, 5, 8, df.index[8],
+                 is_choch=True),
+        # Later bearish BOS at the swing low confirmed by that mitigation.
+        BOSLevel(BOSDirection.BEARISH, 90, 6, 11, df.index[11]),
+    ]
+
+    class CandidateDetector:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def detect_all(self):
+            return candidates
+
+    monkeypatch.setattr(luap_detector_module, "BOSDetector", CandidateDetector)
+    idm = LuapSMCLevel(
+        LuapLevelType.IDM_HIGH, LuapDirection.BEARISH,
+        110, 5, 5, confirm_index=6,
+    )
+
+    levels = LuapStructureDetector(df, idms=[idm]).detect()
+
+    assert [(lv.level_type, lv.direction, lv.price, lv.confirm_index)
+            for lv in levels] == [
+        (LuapLevelType.BOS, LuapDirection.BEARISH, 90.0, 11),
+    ]
+
+
+def test_same_bar_mitigation_still_authorizes_distinct_swing(monkeypatch):
+    """Same-bar mitigation counts when the broken swing is a different level
+    than the mitigated IDM (the break candle also sweeps the IDM)."""
+    rows = [_r(100, 105, 95, 100) for _ in range(12)]
+    rows[8] = _r(100, 122, 95, 118)  # mitigates IDM 110 and breaks swing 115 at idx 8
+    df = _df(rows)
+    candidates = [
+        BOSLevel(BOSDirection.BULLISH, 115, 4, 8, df.index[8],
+                 is_choch=True),
+    ]
+
+    class CandidateDetector:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def detect_all(self):
+            return candidates
+
+    monkeypatch.setattr(luap_detector_module, "BOSDetector", CandidateDetector)
+    idm = LuapSMCLevel(
+        LuapLevelType.IDM_HIGH, LuapDirection.BEARISH,
+        110, 5, 5, confirm_index=6,
+    )
+
+    levels = LuapStructureDetector(df, idms=[idm]).detect()
+
+    assert len(levels) == 1
+    assert levels[0].level_type == LuapLevelType.CHOCH
+    assert levels[0].price == 115.0
+    assert levels[0].confirm_index == 8
+
+
+def test_h4_selection_keeps_pullback_formed_after_raw_choch():
+    """A pullback formed after a raw CHoCH can authorize the next BOS.
+
+    Mirrors H4 IDM 3595.287: formed after the raw bearish CHoCH at 359,
+    confirmed 408, mitigated 411, authorizing BOS 3502.662 at 425. The old
+    selection dropped every IDM confirmed after a CHoCH with no intervening
+    in-bias BOS — including the pullback that causes that BOS. Pullbacks
+    formed *before* the reversal (pre-bias) are still dropped.
+    """
+    rows = [_r(10, 11, 9, 10) for _ in range(20)]
+    df = _df(rows)
+    suite = LuapSMCSuite(df, idm_ref_candle_only=True)
+    choch = BOSLevel(BOSDirection.BEARISH, 8, 0, 5, df.index[5],
+                     is_choch=True)
+    post = LuapSMCLevel(
+        LuapLevelType.IDM_HIGH, LuapDirection.BEARISH, 3595.287, 406, 406,
+        confirm_index=408, end_index=411, end_kind="broken",
+        state="BROKEN", rule="ref_candle",
+    )
+    pre = LuapSMCLevel(
+        LuapLevelType.IDM_HIGH, LuapDirection.BEARISH, 4000.0, 2, 2,
+        confirm_index=8, rule="ref_candle",
+    )
+    selected = suite._select_latest_h4_idm_per_bias(
+        [pre, post], [choch], [choch]
+    )
+    assert [lv.price for lv in selected] == [3595.287]
+
+
+def test_confirmed_swing_break_synthesized_when_bos_engine_misses_it(monkeypatch):
+    """Ref-candle mode: a break of the swing confirmed by IDM mitigation is
+    emitted even when the BOS engine produced no candidate for that swing.
+
+    Mirrors H4 IDM 4082.907 mitigated at 336 confirming swing low 3869.928
+    (bar 315), first broken at 370 — the swing-12 engine loses that range
+    low when intervening bullish breaks re-base it.
+    """
+    rows = [_r(100, 105, 95, 100) for _ in range(14)]
+    rows[5] = _r(100, 110, 95, 102)   # IDM high bar
+    rows[6] = _r(100, 104, 90, 98)    # confirmed swing low 90 (min before mit)
+    rows[8] = _r(100, 112, 95, 110)   # mitigates IDM 110
+    rows[11] = _r(100, 104, 85, 98)   # breaks swing low 90
+    df = _df(rows)
+
+    class CandidateDetector:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def detect_all(self):
+            return []
+
+    monkeypatch.setattr(luap_detector_module, "BOSDetector", CandidateDetector)
+    idm = LuapSMCLevel(
+        LuapLevelType.IDM_HIGH, LuapDirection.BEARISH,
+        110, 5, 5, confirm_index=6,
+    )
+
+    synthesized = LuapStructureDetector(
+        df, idms=[idm], synthesize_confirmed_swings=True,
+    ).detect()
+    assert [(lv.level_type, lv.direction, lv.price, lv.confirm_index)
+            for lv in synthesized] == [
+        (LuapLevelType.BOS, LuapDirection.BEARISH, 90.0, 11),
+    ]
+
+    # Without synthesis (default / non-ref-candle modes) nothing is invented.
+    plain = LuapStructureDetector(df, idms=[idm]).detect()
+    assert plain == []
+
+
+def test_confirmed_swing_synthesis_skips_idm_bar_itself(monkeypatch):
+    """If the opposite extreme is on the IDM bar itself, no swing is
+    synthesized from it (mirrors H4 IDM 4034.421 whose bar low 3975.416 is
+    not the confirmed swing — the emitted BOS is at 3978.052)."""
+    rows = [_r(100, 105, 95, 100) for _ in range(14)]
+    rows[5] = _r(100, 110, 80, 102)   # IDM high bar, also lowest low 80
+    rows[8] = _r(100, 112, 95, 110)   # mitigates IDM 110
+    rows[11] = _r(100, 104, 75, 98)   # breaks 80
+    df = _df(rows)
+
+    class CandidateDetector:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def detect_all(self):
+            return []
+
+    monkeypatch.setattr(luap_detector_module, "BOSDetector", CandidateDetector)
+    idm = LuapSMCLevel(
+        LuapLevelType.IDM_HIGH, LuapDirection.BEARISH,
+        110, 5, 5, confirm_index=6,
+    )
+
+    levels = LuapStructureDetector(
+        df, idms=[idm], synthesize_confirmed_swings=True,
+    ).detect()
+    assert levels == []
+
+
+def test_prebreak_idm_mitigated_before_confirm_authorizes_its_bos(monkeypatch):
+    """H1 pre-break IDM: mitigated before its confirm (anchoring BOS) bar.
+
+    Mirrors H1 IDM 3754.952 (form 388, mitigated 394, confirm = BOS break
+    459) authorizing BOS 3823.158. Searching mitigation only after confirm
+    misses it and mislinks the BOS to an older IDM.
+    """
+    rows = [_r(110, 115, 101, 110) for _ in range(12)]
+    rows[5] = _r(100, 105, 90, 100)    # mitigation of IDM 100
+    rows[10] = _r(100, 125, 101, 120)  # break bar = IDM confirm bar
+    df = _df(rows)
+    candidates = [
+        BOSLevel(BOSDirection.BULLISH, 120, 3, 10, df.index[10]),
+    ]
+
+    class CandidateDetector:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def detect_all(self):
+            return candidates
+
+    monkeypatch.setattr(luap_detector_module, "BOSDetector", CandidateDetector)
+    # Real pre-break IDMs carry their stored (pre-confirm) mitigation.
+    idm = LuapSMCLevel(
+        LuapLevelType.IDM_LOW, LuapDirection.BULLISH,
+        100, 2, 2, confirm_index=10, end_index=5, end_kind="swept",
+        state="SWEPT",
+    )
+
+    levels = LuapStructureDetector(df, idms=[idm]).detect()
+    assert len(levels) == 1
+    assert levels[0].level_type == LuapLevelType.BOS
+    assert levels[0].confirm_index == 10
+    # Mitigation used is the pre-break bar 5, not a post-confirm bar.
+    assert levels[0].forming_candle_indices[-1] == 5
+
+
+def test_idm_confirmed_on_break_bar_needs_mitigation_strictly_before(monkeypatch):
+    """avail == break with mitigation only on the break bar does not qualify."""
+    rows = [_r(110, 115, 101, 110) for _ in range(12)]
+    rows[10] = _r(100, 125, 90, 120)   # mitigation and break on same bar
+    df = _df(rows)
+    candidates = [
+        BOSLevel(BOSDirection.BULLISH, 120, 3, 10, df.index[10]),
+    ]
+
+    class CandidateDetector:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def detect_all(self):
+            return candidates
+
+    monkeypatch.setattr(luap_detector_module, "BOSDetector", CandidateDetector)
+    idm = LuapSMCLevel(
+        LuapLevelType.IDM_LOW, LuapDirection.BULLISH,
+        100, 2, 2, confirm_index=10,
+    )
+
+    assert LuapStructureDetector(df, idms=[idm]).detect() == []
+
+
+def test_breach_between_formation_and_confirm_is_not_mitigation(monkeypatch):
+    """Post-break IDMs resolve from confirm onwards.
+
+    A breach of the IDM level between formation and confirm is leg-internal
+    price action (the pullback itself), not a mitigation — searching from
+    formation there fabricated events on M45/M30/M15/M5 (e.g. M45 IDM
+    3726.355 'mitigated' at 321, before its confirm at 344).
+    """
+    rows = [_r(110, 115, 101, 110) for _ in range(12)]
+    rows[5] = _r(100, 105, 90, 100)    # breach before confirm (8)
+    rows[10] = _r(100, 125, 101, 120)  # break bar, no breach after confirm
+    df = _df(rows)
+    candidates = [
+        BOSLevel(BOSDirection.BULLISH, 120, 3, 10, df.index[10]),
+    ]
+
+    class CandidateDetector:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def detect_all(self):
+            return candidates
+
+    monkeypatch.setattr(luap_detector_module, "BOSDetector", CandidateDetector)
+    idm = LuapSMCLevel(
+        LuapLevelType.IDM_LOW, LuapDirection.BULLISH,
+        100, 2, 2, confirm_index=8,
+    )
+
+    assert LuapStructureDetector(df, idms=[idm]).detect() == []
+
+
+def test_swing_formed_after_mitigation_is_not_confirmed_by_it(monkeypatch):
+    """Mitigation confirms only swings already formed at the mitigation bar.
+
+    Mirrors M45 CHOCH 3607.315 (swing bar 137) wrongly authorized by IDM
+    3540.288 mitigated at 126 — before the swing existed.
+    """
+    rows = [_r(110, 115, 101, 110) for _ in range(14)]
+    rows[5] = _r(100, 105, 90, 100)    # pre-break mitigation at 5
+    rows[12] = _r(100, 125, 101, 120)  # break bar
+    df = _df(rows)
+    candidates = [
+        BOSLevel(BOSDirection.BULLISH, 120, 9, 12, df.index[12]),
+    ]
+
+    class CandidateDetector:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def detect_all(self):
+            return candidates
+
+    monkeypatch.setattr(luap_detector_module, "BOSDetector", CandidateDetector)
+    idm = LuapSMCLevel(
+        LuapLevelType.IDM_LOW, LuapDirection.BULLISH,
+        100, 2, 2, confirm_index=8, end_index=5, end_kind="swept",
+        state="SWEPT",
+    )
+
+    assert LuapStructureDetector(df, idms=[idm]).detect() == []
+
+
+def test_shifted_idm_is_dropped_when_newer_pullback_confirms_first():
+    """Part 3 shifting: a newer same-direction IDM confirmed before the older
+    IDM's mitigation replaces it (M45 IDM 3726.355, superseded by 3769.316
+    confirmed 435 < mitigation 440). An IDM mitigated before the newer IDM
+    confirms is kept (all H1/H4 IDMs).
+    """
+    rows = [_r(110, 115, 101, 110) for _ in range(30)]
+    rows[20] = _r(110, 115, 90, 110)   # mitigates both 100 and 105
+    suite = LuapSMCSuite(_df(rows))
+    older = LuapSMCLevel(
+        LuapLevelType.IDM_LOW, LuapDirection.BULLISH, 100, 2, 2,
+        confirm_index=8,
+    )
+    newer = LuapSMCLevel(
+        LuapLevelType.IDM_LOW, LuapDirection.BULLISH, 105, 15, 15,
+        confirm_index=18,
+    )
+    kept = suite._drop_shifted_idms([older, newer])
+    assert [lv.price for lv in kept] == [105]
+
+    # Older IDM mitigated (pre-break, bar 5) before the newer one confirms.
+    rows2 = [_r(110, 115, 101, 110) for _ in range(30)]
+    rows2[5] = _r(110, 115, 90, 110)
+    rows2[25] = _r(110, 115, 90, 110)
+    suite2 = LuapSMCSuite(_df(rows2))
+    older2 = LuapSMCLevel(
+        LuapLevelType.IDM_LOW, LuapDirection.BULLISH, 100, 2, 2,
+        confirm_index=8, end_index=5, end_kind="swept", state="SWEPT",
+    )
+    newer2 = LuapSMCLevel(
+        LuapLevelType.IDM_LOW, LuapDirection.BULLISH, 105, 15, 15,
+        confirm_index=18,
+    )
+    kept2 = suite2._drop_shifted_idms([older2, newer2])
+    assert [lv.price for lv in kept2] == [100, 105]
 
 
 def test_luap_suite_emits_only_poi_idm_and_external_structure_without_range_boxes():

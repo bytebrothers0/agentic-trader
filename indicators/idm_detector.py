@@ -585,8 +585,13 @@ def _structure_direction(n: int, bos_levels) -> List[Optional[BOSDirection]]:
     pivot breaks only and its timeline stays identical to the pivot-only
     detector the IDM rules were specified against.
     """
-    events = sorted((b.break_index, b.direction) for b in bos_levels
-                    if b.break_index is not None and not b.from_range)
+    # Key on break_index only: same-bar ties must not compare BOSDirection
+    # enums (crashes on longer windows where external+internal break together).
+    events = sorted(
+        ((b.break_index, b.direction) for b in bos_levels
+         if b.break_index is not None and not b.from_range),
+        key=lambda event: event[0],
+    )
     dirs: List[Optional[BOSDirection]] = [None] * n
     cur: Optional[BOSDirection] = None
     e = 0
