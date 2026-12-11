@@ -639,7 +639,8 @@ class RefCandleIDMDetector:
                  max_bars: int = 500, bos_swing_length: int = 25,
                  bos_internal_length: int = 3, show_internal: bool = True,
                  swing_tol_atr: float = 0.05, atr_period: int = 14,
-                 bos_break_on_wick: bool = False):
+                 bos_break_on_wick: bool = False,
+                 leg_extreme_only: bool = False):
         IDMDetector._validate(df)
         self.df = df.copy()
         self.max_per_side = max(1, int(max_per_side))
@@ -650,6 +651,7 @@ class RefCandleIDMDetector:
         self.swing_tol_atr = swing_tol_atr
         self.atr_period = atr_period
         self.bos_break_on_wick = bool(bos_break_on_wick)
+        self.leg_extreme_only = bool(leg_extreme_only)
         self._levels: List[IDMLevel] = []
 
     def detect_all(self) -> List[IDMLevel]:
@@ -672,43 +674,104 @@ class RefCandleIDMDetector:
             break_on_wick=self.bos_break_on_wick,
         ).detect_all()
         dirs = _structure_direction(n, bos)
+        leg_events = []
+        if self.leg_extreme_only:
+            leg_events = BOSDetector(
+                self.df,
+                swing_length=self.bos_swing_length,
+                internal_length=self.bos_internal_length,
+                show_internal=True,
+                swing_tol_atr=self.swing_tol_atr,
+                atr_period=self.atr_period,
+                break_on_wick=self.bos_break_on_wick,
+            ).detect_all()
+            leg_events.sort(key=lambda event: event.break_index)
 
         # key -> the best resolution seen for that exact IDM
         best: dict = {}
 
-        def keep(bullish, idx, price, sweep, broken, ref):
+        def keep(bullish, idx, price, sweep, broken, ref, confirmed):
             key = (bullish, idx, price)
             prev = best.get(key)
             if prev is None or self._earlier(sweep, broken, prev[0], prev[1]):
-                best[key] = (sweep, broken, ref)
+                best[key] = (sweep, broken, ref, confirmed)
 
+        leg_event_index = 0
+        active_leg_event = None
         for i in range(n):
+            while (leg_event_index < len(leg_events)
+                   and leg_events[leg_event_index].break_index < i):
+                active_leg_event = leg_events[leg_event_index]
+                leg_event_index += 1
             hi, lo = float(h[i]), float(l[i])
+            # An inside bar does not define an independent candle-1 range: its
+            # high or low is already contained by the preceding candle.
+            if i > 0 and self._is_inside_bar(
+                    hi, lo, float(h[i - 1]), float(l[i - 1])):
+                continue
             end = min(n, i + 1 + self.max_bars)
 
+            allow_bullish = True
+            allow_bearish = True
+            if self.leg_extreme_only:
+                allow_bullish = bool(
+                    active_leg_event is not None
+                    and active_leg_event.direction == BOSDirection.BULLISH
+                    and i > active_leg_event.break_index
+                    and hi > float(h[active_leg_event.break_index:i].max())
+                )
+                allow_bearish = bool(
+                    active_leg_event is not None
+                    and active_leg_event.direction == BOSDirection.BEARISH
+                    and i > active_leg_event.break_index
+                    and lo < float(l[active_leg_event.break_index:i].min())
+                )
+
             # Upside leg: take candle 1's LOW, then its HIGH, on an up-break.
-            j = next((m for m in range(i + 1, end) if l[m] < lo), None)
+            j = (next((m for m in range(i + 1, end) if l[m] < lo), None)
+                 if allow_bullish else None)
+            if (self.leg_extreme_only and j is not None
+                    and any(h[m] > hi for m in range(i + 1, j))):
+                # A newer high before the low raid supersedes this reference in
+                # the bullish leg; don't let a later return revive stale range.
+                j = None
             if j is not None:
                 k = next((m for m in range(j, end) if h[m] > hi), None)
-                if k is not None and dirs[k] == BOSDirection.BULLISH:
+                leg_is_stale = (self.leg_extreme_only and k is not None
+                                and any(event.direction == BOSDirection.BULLISH
+                                        and i < event.break_index < k
+                                        for event in leg_events))
+                if (k is not None and not leg_is_stale
+                        and dirs[k] == BOSDirection.BULLISH):
                     window = l[j:k + 1]
                     idx = j + int(window.argmin())
                     price = float(l[idx])
                     sweep, broken = IDMDetector._resolve_low(price, k, l, o, c)
-                    keep(True, idx, price, sweep, broken, i)
+                    keep(True, idx, price, sweep, broken, i, k)
 
             # Downside leg: take candle 1's HIGH, then its LOW, on a down-break.
-            j = next((m for m in range(i + 1, end) if h[m] > hi), None)
+            j = (next((m for m in range(i + 1, end) if h[m] > hi), None)
+                 if allow_bearish else None)
+            if (self.leg_extreme_only and j is not None
+                    and any(l[m] < lo for m in range(i + 1, j))):
+                # A newer low before the high raid supersedes this reference in
+                # the bearish leg; don't let a later return revive stale range.
+                j = None
             if j is not None:
                 k = next((m for m in range(j, end) if l[m] < lo), None)
-                if k is not None and dirs[k] == BOSDirection.BEARISH:
+                leg_is_stale = (self.leg_extreme_only and k is not None
+                                and any(event.direction == BOSDirection.BEARISH
+                                        and i < event.break_index < k
+                                        for event in leg_events))
+                if (k is not None and not leg_is_stale
+                        and dirs[k] == BOSDirection.BEARISH):
                     window = h[j:k + 1]
                     idx = j + int(window.argmax())
                     price = float(h[idx])
                     sweep, broken = IDMDetector._resolve_high(price, k, h, o, c)
-                    keep(False, idx, price, sweep, broken, i)
+                    keep(False, idx, price, sweep, broken, i, k)
 
-        for (bullish, idx, price), (sweep, broken, ref) in sorted(
+        for (bullish, idx, price), (sweep, broken, ref, confirmed) in sorted(
                 best.items(), key=lambda kv: kv[0][1]):
             idm_type = IDMType.IDM_LOW if bullish else IDMType.IDM_HIGH
             direction = (IDMDirection.BULLISH if bullish
@@ -724,14 +787,21 @@ class RefCandleIDMDetector:
                 broken=broken is not None,
                 broken_index=broken,
                 rule="ref_candle",
-                confirm_index=ref,
-                forming_candle_indices=[x for x in (idx, ref, sweep, broken)
+                confirm_index=confirmed,
+                forming_candle_indices=[x for x in (idx, ref, confirmed,
+                                                    sweep, broken)
                                         if x is not None],
             ))
 
         _cap_per_side(self._levels, self.max_per_side)
         self._levels.sort(key=lambda lv: lv.formation_index)
         return self._levels
+
+    @staticmethod
+    def _is_inside_bar(high: float, low: float,
+                       parent_high: float, parent_low: float) -> bool:
+        """Whether this candle's complete wick range is contained in parent."""
+        return high <= parent_high and low >= parent_low
 
     @staticmethod
     def _earlier(sweep_a, broken_a, sweep_b, broken_b) -> bool:

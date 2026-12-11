@@ -185,26 +185,78 @@ def test_luap_reference_candle_mode_uses_only_the_shown_pullback_pattern():
                for level in levels)
 
 
-def test_h4_idm_filter_keeps_latest_active_pullback_per_bias_segment():
-    rows = [_r(10, 11, 9, 10) for _ in range(8)]
+def test_h4_idm_lock_after_mitigation_until_next_bos():
+    rows = [_r(10, 11, 9, 10) for _ in range(12)]
     suite = LuapSMCSuite(_df(rows), idm_ref_candle_only=True)
     ext = [
         BOSLevel(BOSDirection.BEARISH, 8, 0, 3, _df(rows).index[3]),
     ]
+    internal = BOSLevel(BOSDirection.BEARISH, 7, 4, 7,
+                        _df(rows).index[7], internal=True)
+    next_range = BOSLevel(BOSDirection.BEARISH, 6, 5, 8,
+                          _df(rows).index[8])
     candidates = [
         LuapSMCLevel(LuapLevelType.IDM_HIGH, LuapDirection.BEARISH,
-                     12.0, 1, 1, rule="ref_candle"),
+                     12.0, 4, 4, confirm_index=4, end_index=6, end_kind="swept",
+                     state="SWEPT", rule="ref_candle"),
         LuapSMCLevel(LuapLevelType.IDM_HIGH, LuapDirection.BEARISH,
-                     11.0, 4, 4, rule="ref_candle"),
+                     11.5, 5, 5, confirm_index=5, end_index=6, end_kind="swept",
+                     state="BROKEN", rule="ref_candle"),
         LuapSMCLevel(LuapLevelType.IDM_HIGH, LuapDirection.BEARISH,
-                     10.5, 6, 6, rule="ref_candle"),
+                     11.0, 7, 7, confirm_index=7, rule="ref_candle"),
+        LuapSMCLevel(LuapLevelType.IDM_HIGH, LuapDirection.BEARISH,
+                     10.5, 9, 9, confirm_index=9, rule="ref_candle"),
     ]
 
-    selected = suite._select_latest_h4_idm_per_bias(candidates, ext, ext)
+    # An internal break cannot unlock a new IDM after the active one is swept.
+    selected = suite._select_latest_h4_idm_per_bias(
+        candidates, ext, [*ext, internal]
+    )
+    assert [(x.formation_index, x.price) for x in selected] == [(5, 11.5)]
+
+    # The next external in-bias BOS starts a fresh dealing range and permits
+    # the next range's IDM.
+    selected = suite._select_latest_h4_idm_per_bias(
+        candidates, [*ext, next_range], [*ext, internal, next_range]
+    )
 
     assert [(x.formation_index, x.price) for x in selected] == [
-        (1, 12.0), (6, 10.5),
+        (5, 11.5), (9, 10.5),
     ]
+
+
+def test_h4_reference_detector_keeps_full_history_before_luap_filter(monkeypatch):
+    import indicators.luap_smc_detector as luap_module
+    from indicators.idm_detector import IDMLevel, IDMType, IDMDirection
+
+    rows = [_r(10, 11, 9, 10) for _ in range(24)]
+    captured = {}
+
+    class DetectorStub:
+        def __init__(self, _df, **kwargs):
+            captured.update(kwargs)
+
+        def detect_all(self):
+            return [IDMLevel(
+                IDMType.IDM_HIGH, IDMDirection.BEARISH, 10.5, 4,
+                _df(rows).index[4], rule="ref_candle", confirm_index=2,
+            )]
+
+    monkeypatch.setattr(luap_module, "RefCandleIDMDetector", DetectorStub)
+    monkeypatch.setattr(
+        luap_module, "IDMDetector",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(
+            AssertionError("H4 ref-only mode must bypass the merged detector")
+        ),
+    )
+    suite = LuapSMCSuite(_df(rows), max_per_side=3,
+                         idm_ref_candle_only=True)
+    suite._select_latest_h4_idm_per_bias = lambda levels, *_args: levels
+
+    levels = suite._detect_idm_levels()
+
+    assert captured["max_per_side"] >= len(rows)
+    assert any(level.price == 10.5 for level in levels)
 
 
 def test_h4_countertrend_choch_is_swept_idm_only_after_bias_resumes():
@@ -231,6 +283,43 @@ def test_h4_countertrend_choch_is_swept_idm_only_after_bias_resumes():
     assert levels[0].formation_index == 1
     assert levels[0].end_index == 3
     assert levels[0].end_kind == "swept"
+
+
+def test_h4_idm_output_does_not_infer_levels_from_countertrend_choch():
+    rows = [_r(10, 11, 9, 10) for _ in range(12)]
+    suite = LuapSMCSuite(_df(rows), idm_ref_candle_only=True)
+    inferred = LuapSMCLevel(
+        LuapLevelType.IDM_HIGH, LuapDirection.BEARISH,
+        10.5, 5, 8, end_index=8, end_kind="swept", state="SWEPT",
+        rule="luap_pullback",
+    )
+    # Simulate the old shortcut finding an internal countertrend CHoCH. H4
+    # output must only contain verified candle-1 range patterns.
+    suite._h4_mitigated_countertrend_idms = lambda *_args: [inferred]
+
+    levels = suite._detect_idm_levels()
+
+    assert all(level.rule == "ref_candle" for level in levels)
+    assert inferred not in levels
+
+
+def test_h4_ref_only_output_keeps_a_valid_idm_after_later_body_break():
+    rows = [_r(10, 11, 9, 10) for _ in range(12)]
+    broken = LuapSMCLevel(
+        LuapLevelType.IDM_HIGH, LuapDirection.BEARISH,
+        10.5, 4, 2, end_index=8, end_kind="broken", state="BROKEN",
+        rule="ref_candle",
+    )
+    suite = LuapSMCSuite(
+        _df(rows), idm_ref_candle_only=True, part_major_minor=False,
+        part_structure=False, part_orderflow=False, part_orderblock=False,
+    )
+    suite._detect_idm_levels = lambda: [broken]
+    suite._detect_bos_events = lambda: []
+
+    levels = suite.detect_all()
+
+    assert broken in levels
 
 
 def test_luap_bos_mapping_matches_standalone_and_hides_internal_events():

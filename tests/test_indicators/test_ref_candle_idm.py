@@ -8,7 +8,7 @@ the lowest low of that pullback series is the IDM. A downside structure mirrors
 """
 import pandas as pd
 
-from indicators.bos_detector import BOSDetector
+from indicators.bos_detector import BOSDetector, BOSDirection, BOSLevel
 from indicators.idm_detector import (IDMDetector, IDMType, IDMDirection,
                                      RefCandleIDMDetector)
 from indicators.swings import find_pivots
@@ -100,7 +100,7 @@ def test_pullback_preceding_a_choch_is_detected():
     hit = next(x for x in lv if x.formation_index == 11)
     assert hit.idm_type == IDMType.IDM_LOW
     assert hit.price == 108.0
-    assert hit.confirm_index == 8          # candle 1
+    assert hit.confirm_index == 13         # pullback completion bar
 
 
 def test_downside_structure_marks_range_highs_only():
@@ -108,7 +108,7 @@ def test_downside_structure_marks_range_highs_only():
     assert all(x.idm_type == IDMType.IDM_HIGH for x in lv)
     assert all(x.direction == IDMDirection.BEARISH for x in lv)
     got = {(x.price, x.formation_index) for x in lv}
-    assert got == {(98.5, 8), (97.0, 13), (98.0, 18)}   # 200 - {101.5, 103, 102}
+    assert got == {(98.5, 8), (97.0, 13), (98.0, 18)}
 
 
 def test_idm_is_the_lowest_point_of_the_pullback_series():
@@ -133,7 +133,7 @@ def test_candle_1_need_not_be_a_swing_point():
     df = _df(BULL)
     lv = _ref(df)
     mid = next(x for x in lv if x.formation_index == 13)
-    assert mid.confirm_index == 10
+    assert mid.confirm_index == 15         # bar that confirms the pullback
     pivots = {p.index for p in find_pivots(df["high"].values,
                                            df["low"].values, 2)}
     assert 10 not in pivots
@@ -148,9 +148,162 @@ def test_continuation_is_required():
         (107.0, 107.2, 106.0, 106.5),   # 14
     ]
     lv = _ref(_df(rows))
-    assert all(x.confirm_index != 11 for x in lv)
+    assert all(11 not in x.forming_candle_indices for x in lv)
     # only the earlier, fully-formed pullbacks survive
     assert {(x.price, x.formation_index) for x in lv} == {(94.0, 2), (101.5, 8)}
+
+
+def test_inside_bar_cannot_be_candle_1():
+    # Candle 11 is fully inside candle 10. Its low is later taken and its high
+    # is later exceeded, but it is not a valid reference range for an IDM.
+    rows = BULL[:11] + [
+        (107.0, 107.4, 104.5, 106.0),  # 11 inside bar: h<107.5, l>103.9
+        (106.0, 107.0, 103.0, 103.5),  # takes its low
+        (103.5, 108.5, 103.0, 108.0),  # takes its high, bullish continuation
+        (108.0, 109.5, 107.5, 109.0),
+    ]
+    lv = _ref(_df(rows))
+    assert all(11 not in x.forming_candle_indices for x in lv)
+
+
+def test_reference_detector_identifies_inside_bar_range():
+    # Candle 11 is strictly inside candle 10; equal boundaries also count as
+    # inside because neither side of candle 1's range is independently valid.
+    assert RefCandleIDMDetector._is_inside_bar(107.4, 104.5, 107.5, 103.9)
+    assert RefCandleIDMDetector._is_inside_bar(107.5, 103.9, 107.5, 103.9)
+    assert not RefCandleIDMDetector._is_inside_bar(107.6, 104.5, 107.5, 103.9)
+
+
+def test_one_candle_can_wick_through_both_candle_1_edges():
+    # Wick mitigation of both sides of the reference range by one candle is
+    # valid when that candle also confirms the structure leg.
+    rows = BULL[:11] + [
+        (107.0, 108.0, 106.5, 107.5),  # 11 reference candle
+        (107.5, 109.0, 105.0, 108.5),  # takes both edges at once
+        (108.5, 109.5, 108.0, 109.0),
+    ]
+    lv = _ref(_df(rows))
+    assert any(11 in x.forming_candle_indices and x.confirm_index == 12
+               for x in lv)
+
+
+def test_h4_reference_must_extend_the_active_structure_leg(monkeypatch):
+    import indicators.idm_detector as idm_module
+
+    def detector(rows, extra_bearish_break=None):
+        df = _df(rows)
+        event = BOSLevel(BOSDirection.BEARISH, 9.0, 1, 3, df.index[3])
+        events = [event]
+        if extra_bearish_break is not None:
+            events.append(BOSLevel(
+                BOSDirection.BEARISH, 8.5, 2, extra_bearish_break,
+                df.index[extra_bearish_break],
+            ))
+
+        class EventStub:
+            def __init__(self, *_args, **_kwargs):
+                pass
+
+            def detect_all(self):
+                return events
+
+        monkeypatch.setattr(idm_module, "BOSDetector", EventStub)
+        return RefCandleIDMDetector(
+            df, bos_swing_length=2, bos_internal_length=2,
+            swing_tol_atr=0.0, leg_extreme_only=True,
+        ).detect_all()
+
+    # The reference range is a pullback high, not a new low of the bearish
+    # leg, even though later bars cross both edges of its range.
+    non_extreme = [
+        (10, 12, 8, 11), (11, 13, 9, 12), (12, 14, 10, 13),
+        (13, 14, 7, 8), (10, 12, 8, 10), (10, 13, 9, 12),
+        (12, 12.5, 7.5, 8),
+    ]
+    assert all(4 not in level.forming_candle_indices
+               for level in detector(non_extreme))
+
+    # A lower-low reference in that bearish leg is eligible and the later wick
+    # sweep pair forms its IDM.
+    leg_extreme = [
+        (10, 12, 8, 11), (11, 13, 9, 12), (12, 14, 10, 13),
+        (13, 14, 9, 10), (10, 12, 8, 10), (10, 13, 9, 12),
+        (12, 12.5, 7.5, 8),
+    ]
+    assert any(4 in level.forming_candle_indices
+               for level in detector(leg_extreme))
+
+    # A newer same-direction break before the pullback is completed starts a
+    # new leg and makes the earlier reference candle stale.
+    stale_reference = detector(leg_extreme, extra_bearish_break=5)
+    assert all(4 not in level.forming_candle_indices
+               for level in stale_reference)
+
+
+def test_h4_old_reference_expires_if_its_far_edge_was_taken_first(monkeypatch):
+    import indicators.idm_detector as idm_module
+
+    rows = [
+        (10, 12, 8, 11), (11, 13, 9, 12), (12, 14, 10, 13),
+        (13, 14, 9, 10),                 # bearish leg break @3
+        (10, 12, 8, 10),                 # reference @4, new leg low
+        (9, 11, 7, 8),                   # takes old reference low first
+        (8, 13, 7.5, 12),                # takes both highs, not low @5
+        (12, 12.5, 6, 7),                # takes latest reference low @5
+    ]
+    df = _df(rows)
+    events = [BOSLevel(BOSDirection.BEARISH, 9, 1, 3, df.index[3])]
+
+    class EventStub:
+        def __init__(self, *_args, **_kwargs):
+            pass
+
+        def detect_all(self):
+            return events
+
+    monkeypatch.setattr(idm_module, "BOSDetector", EventStub)
+    levels = RefCandleIDMDetector(
+        df, bos_swing_length=2, bos_internal_length=2,
+        swing_tol_atr=0.0, leg_extreme_only=True,
+    ).detect_all()
+
+    assert all(4 not in level.forming_candle_indices for level in levels)
+    assert any(5 in level.forming_candle_indices and level.price == 13
+               for level in levels)
+
+
+def test_h4_pullback_candidate_waits_for_strict_break_of_impulse_low(monkeypatch):
+    import indicators.idm_detector as idm_module
+
+    def detect(rows):
+        df = _df(rows)
+        event = BOSLevel(BOSDirection.BEARISH, 9, 1, 3, df.index[3])
+
+        class EventStub:
+            def __init__(self, *_args, **_kwargs):
+                pass
+
+            def detect_all(self):
+                return [event]
+
+        monkeypatch.setattr(idm_module, "BOSDetector", EventStub)
+        return RefCandleIDMDetector(
+            df, bos_swing_length=2, bos_internal_length=2,
+            swing_tol_atr=0.0, leg_extreme_only=True,
+        ).detect_all()
+
+    prefix = [
+        (10, 12, 9.5, 11), (11, 13, 9.2, 12), (12, 14, 9.1, 13),
+        (13, 14, 9.0, 10),  # bearish BOS
+        (10, 12, 8.0, 9),   # new impulse low; active reference candle
+        (9, 13, 8.5, 12),   # takes ref.high; candidate only
+        (12, 13.2, 8.0, 9), # equals impulse low, not a strict confirmation
+    ]
+    assert all(4 not in level.forming_candle_indices for level in detect(prefix))
+
+    confirmed = detect(prefix + [(9, 12.5, 7.9, 8)])
+    assert any(4 in level.forming_candle_indices and level.price == 13.2
+               for level in confirmed)
 
 
 def test_no_structure_break_means_no_idm():

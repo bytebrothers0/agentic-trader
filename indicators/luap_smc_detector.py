@@ -12,7 +12,9 @@ from typing import Dict, List, Optional, Tuple
 import pandas as pd
 
 from indicators.bos_detector import BOSDetector, BOSDirection
-from indicators.idm_detector import IDMDetector, IDMDirection, IDMType
+from indicators.idm_detector import (
+    IDMDetector, IDMDirection, IDMType, RefCandleIDMDetector,
+)
 
 
 # ===========================================================================
@@ -1561,22 +1563,42 @@ class LuapSMCSuite:
         """Map the standalone IDM detector's full lifecycle into Luap levels."""
         if not self.flags["idm"] or len(self.df) < 3:
             return []
-        source_levels = IDMDetector(
-            self.df,
-            swing_length=self.idm_swing_length,
-            bos_swing_length=self.bos_swing_length,
-            bos_internal_length=self.bos_internal_length,
-            show_internal=self.idm_show_internal,
-            swing_tol_atr=self.bos_swing_tol_atr,
-            max_per_side=self.max_per_side,
-            two_candle_rule=(self.idm_two_candle_rule and self.flags["pullback"]),
-            ref_candle_rule=self.idm_ref_candle_rule,
-            ref_candle_max_bars=self.idm_ref_max_bars,
-            pre_break_sweep=self.idm_pre_break_sweep,
-            bos_break_on_wick=True,
-        ).detect_all()
+        # H4 candle-1 patterns can be formed early in a long leg and only
+        # become recognizable after both sides of the reference range trade.
+        # Don't let the standalone detector's small display-history cap discard
+        # those valid patterns before Luap applies its bias/leg selection.
+        idm_capacity = (max(self.max_per_side, len(self.df))
+                        if self.idm_ref_candle_only else self.max_per_side)
         if self.idm_ref_candle_only:
-            source_levels = [lv for lv in source_levels if lv.rule == "ref_candle"]
+            # Run the candle-1 family directly. The merged IDMDetector dedupes
+            # by (type, formation bar) against its BOS family before Luap can
+            # filter to reference candles, which can erase valid H4 levels.
+            source_levels = RefCandleIDMDetector(
+                self.df,
+                max_per_side=idm_capacity,
+                max_bars=self.idm_ref_max_bars,
+                bos_swing_length=self.bos_swing_length,
+                bos_internal_length=self.bos_internal_length,
+                show_internal=self.idm_show_internal,
+                swing_tol_atr=self.bos_swing_tol_atr,
+                bos_break_on_wick=True,
+                leg_extreme_only=True,
+            ).detect_all()
+        else:
+            source_levels = IDMDetector(
+                self.df,
+                swing_length=self.idm_swing_length,
+                bos_swing_length=self.bos_swing_length,
+                bos_internal_length=self.bos_internal_length,
+                show_internal=self.idm_show_internal,
+                swing_tol_atr=self.bos_swing_tol_atr,
+                max_per_side=idm_capacity,
+                two_candle_rule=(self.idm_two_candle_rule and self.flags["pullback"]),
+                ref_candle_rule=self.idm_ref_candle_rule,
+                ref_candle_max_bars=self.idm_ref_max_bars,
+                pre_break_sweep=self.idm_pre_break_sweep,
+                bos_break_on_wick=True,
+            ).detect_all()
         mapped: List[LuapSMCLevel] = []
         for source in source_levels:
             direction = (LuapDirection.BULLISH
@@ -1630,50 +1652,38 @@ class LuapSMCSuite:
             mapped = self._select_latest_h4_idm_per_bias(
                 mapped, external_events, structure_events
             )
-            mitigated = self._h4_mitigated_countertrend_idms(
-                structure_events, external_events
-            )
-            for level in mitigated:
-                already_represented = any(
-                    item.level_type == level.level_type
-                    and item.formation_index <= level.end_index
-                    and item.formation_index >= level.formation_index
-                    for item in mapped
-                )
-                if not already_represented:
-                    mapped.append(level)
         return mapped
 
     @staticmethod
     def _select_latest_h4_idm_per_bias(
         levels: List[LuapSMCLevel], external_events, structure_events,
     ) -> List[LuapSMCLevel]:
-        """Keep the newest live reference IDM in each external-bias segment.
+        """Keep one active IDM sequence per structure leg.
 
-        Swept reference levels remain as history. This removes the stack of
-        older live candle-1 candidates that the reference detector can emit
-        inside one sustained leg.
+        A newer valid pullback replaces the current IDM until that IDM is
+        mitigated. Once swept or body-broken, lock the dealing range: later
+        pullbacks cannot create another IDM until the next external in-bias BOS
+        starts a new range. Internal breaks do not unlock IDM tracking.
+        Confirmation time, rather than the pullback's wick location, determines
+        which range owns the IDM.
         """
         external = sorted(external_events, key=lambda item: item.break_index)
-        structure = sorted(structure_events, key=lambda item: item.break_index)
-        newest_active: Dict[Tuple[int, LuapLevelType], LuapSMCLevel] = {}
-        resolved: List[LuapSMCLevel] = []
+        by_leg: Dict[Tuple[int, LuapLevelType], List[LuapSMCLevel]] = {}
         for level in levels:
-            if level.end_kind == "swept":
-                resolved.append(level)
-                continue
+            confirmed_at = (level.confirm_index if level.confirm_index is not None
+                            else level.formation_index)
             expected = (BOSDirection.BULLISH
                         if level.direction == LuapDirection.BULLISH
                         else BOSDirection.BEARISH)
             ext_segment = sum(
-                event.break_index <= level.formation_index for event in external
+                event.break_index <= confirmed_at for event in external
             )
             last_external_choch = next((event for event in reversed(external)
-                                        if event.break_index <= level.formation_index
+                                        if event.break_index <= confirmed_at
                                         and event.is_choch
                                         and event.direction == expected), None)
-            anchor_bos = next((event for event in reversed(structure)
-                               if event.break_index <= level.formation_index
+            anchor_bos = next((event for event in reversed(external)
+                               if event.break_index <= confirmed_at
                                and event.direction == expected
                                and not event.is_choch
                                and (last_external_choch is None
@@ -1685,15 +1695,37 @@ class LuapSMCSuite:
             if last_external_choch is not None and anchor_bos is None:
                 continue
             segment = anchor_bos.break_index if anchor_bos is not None else -1
-            key = (ext_segment * (len(structure) + 1) + segment,
+            key = (ext_segment * (len(external) + 1) + segment,
                    level.level_type)
-            prev = newest_active.get(key)
-            if prev is None or level.formation_index > prev.formation_index:
-                newest_active[key] = level
-        return sorted(
-            [*resolved, *newest_active.values()],
-            key=lambda level: level.formation_index,
-        )
+            by_leg.setdefault(key, []).append(level)
+
+        selected: List[LuapSMCLevel] = []
+        for candidates in by_leg.values():
+            candidates.sort(key=lambda level: (
+                level.confirm_index if level.confirm_index is not None
+                else level.formation_index,
+                level.formation_index,
+            ))
+            current = None
+            for candidate in candidates:
+                if current is not None and current.end_kind in {"swept", "broken"}:
+                    resolved_at = (current.end_index
+                                   if current.end_index is not None
+                                   else current.confirm_index
+                                   if current.confirm_index is not None
+                                   else current.formation_index)
+                    candidate_at = (candidate.confirm_index
+                                    if candidate.confirm_index is not None
+                                    else candidate.formation_index)
+                    # A candidate confirmed on the same bar as the prior IDM's
+                    # mitigation can replace it before the sweep is evaluated.
+                    if resolved_at < candidate_at:
+                        break
+                current = candidate
+            if current is not None:
+                selected.append(current)
+
+        return sorted(selected, key=lambda level: level.formation_index)
 
     def _h4_mitigated_countertrend_idms(
         self, structure_events, external_events,
@@ -1839,6 +1871,7 @@ class LuapSMCSuite:
             and not (
                 lv.level_type in (LuapLevelType.IDM_LOW, LuapLevelType.IDM_HIGH)
                 and lv.end_kind == "broken"
+                and not self.idm_ref_candle_only
             )
         ]
 
