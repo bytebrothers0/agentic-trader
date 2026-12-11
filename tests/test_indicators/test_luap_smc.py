@@ -900,6 +900,39 @@ def test_shifted_idm_is_dropped_when_newer_pullback_confirms_first():
     assert [lv.price for lv in kept2] == [100, 105]
 
 
+def test_idm_duplicating_bos_level_is_dropped():
+    """An IDM at (within swing tolerance of) an emitted BOS level, with an
+    overlapping ray and no authorizing role, is the same swing double-drawn
+    — show the BOS only (H1 IDM_LOW 3502.885 vs BOS 3502.662). An IDM that
+    authorized the event, or one merely near in price without time overlap,
+    is kept.
+    """
+    rows = [_r(110, 115, 101, 110) for _ in range(30)]
+    rows[10] = _r(110, 115, 90, 110)   # mitigation of price-100 IDM
+    df = _df(rows)
+    suite = LuapSMCSuite(df)
+    dup = LuapSMCLevel(
+        LuapLevelType.IDM_LOW, LuapDirection.BULLISH, 100.0, 2, 2,
+        confirm_index=8,
+    )
+    bos = LuapSMCLevel(
+        LuapLevelType.BOS, LuapDirection.BEARISH, 100.3, 3, 3,
+        confirm_index=12, end_index=12,
+        forming_candle_indices=[3, 12, 5],
+    )
+    authorizing = LuapSMCLevel(
+        LuapLevelType.IDM_LOW, LuapDirection.BULLISH, 100.0, 2, 2,
+        confirm_index=8,
+    )
+    bos2 = LuapSMCLevel(
+        LuapLevelType.BOS, LuapDirection.BEARISH, 100.3, 3, 3,
+        confirm_index=12, end_index=12,
+        forming_candle_indices=[3, 12, 10],
+    )
+    assert suite._drop_duplicate_overlap_idms([dup], [bos]) == []
+    assert suite._drop_duplicate_overlap_idms([authorizing], [bos2]) == [authorizing]
+
+
 def test_luap_suite_emits_only_poi_idm_and_external_structure_without_range_boxes():
     rows = BULL
     levels = LuapSMCSuite(

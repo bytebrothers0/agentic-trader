@@ -2037,6 +2037,54 @@ class LuapSMCSuite:
             synthesize_confirmed_swings=True,
         ).detect()
 
+    def _drop_duplicate_overlap_idms(
+        self, idms: List[LuapSMCLevel], bos_events: List[LuapSMCLevel],
+    ) -> List[LuapSMCLevel]:
+        """Drop an IDM duplicating an emitted BOS/CHOCH level.
+
+        When an IDM's price is within the swing tolerance (0.05·ATR at the
+        event's swing bar) of an emitted BOS/CHOCH swing price, their rays
+        overlap in time, and the IDM did not authorize that event, the IDM
+        is the same swing double-drawn (different swing lengths pick
+        adjacent taps of one swing low/high) — show the BOS/CHOCH only.
+        E.g. H1 IDM_LOW 3502.885 (form 163, mit 223) vs BOS 3502.662
+        (swing 161, conf 223): diff 0.223, overlapping rays, and the IDM
+        authorizes nothing (COCH 3689 uses IDM 3575 mit 232).
+        """
+        if not idms or not bos_events or len(self.df) < 2:
+            return idms
+        high = self.df["high"].values
+        low = self.df["low"].values
+        atr = BOSDetector(self.df, atr_period=14)._atr
+        kept: List[LuapSMCLevel] = []
+        for idm in idms:
+            mitigation = None
+            for k in range(_mitigation_search_from(idm), len(high)):
+                if idm.direction == LuapDirection.BULLISH and low[k] < idm.price:
+                    mitigation = k
+                    break
+                if idm.direction == LuapDirection.BEARISH and high[k] > idm.price:
+                    mitigation = k
+                    break
+            idm_end = mitigation if mitigation is not None else len(high) - 1
+            duplicate = False
+            for ev in bos_events:
+                if abs(idm.price - ev.price) > 0.05 * atr[ev.formation_index]:
+                    continue
+                if idm_end < ev.formation_index or ev.confirm_index < idm.formation_index:
+                    continue
+                ev_mitigation = (
+                    ev.forming_candle_indices[-1]
+                    if len(ev.forming_candle_indices) >= 3 else None
+                )
+                if mitigation is not None and ev_mitigation == mitigation:
+                    continue  # this IDM authorized the event — keep it
+                duplicate = True
+                break
+            if not duplicate:
+                kept.append(idm)
+        return kept
+
     def detect_all(self) -> List[LuapSMCLevel]:
         df = self.df
         # The generic swing detector supplies candidates; Luap structure
@@ -2055,6 +2103,7 @@ class LuapSMCSuite:
             LuapMajorMinorIDMDetector(df, idms=idms, bos_events=bos_events).detect()
             if self.flags["major_minor"] else list(idms)
         )
+        tiered_idms = self._drop_duplicate_overlap_idms(tiered_idms, bos_events)
 
         # Only these Luap annotations are returned: IDM, external BOS/CHoCH,
         # and OrderFlow/OrderBlock POIs. No range or swing labels.
