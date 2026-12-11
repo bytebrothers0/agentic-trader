@@ -187,6 +187,27 @@ def test_one_candle_can_wick_through_both_candle_1_edges():
                for x in lv)
 
 
+def test_bearish_outside_bar_does_not_complete_pullback_in_one_bar():
+    """Part 1 AMBIGUOUS-01 default: a bearish (OHLC) outside bar taking both
+    reference edges on the same bar breaks the high first (trend extends)
+    and only *starts* the pullback. It must not freeze the IDM at that
+    bar's low (the H4 3754.349 case); the next reference window forms the
+    IDM at the deeper pullback low instead.
+    """
+    rows = BULL[:11] + [
+        (107.0, 108.0, 106.5, 107.5),   # 11 reference candle
+        (107.5, 109.0, 105.0, 107.0),   # 12 bearish outside: takes both edges
+        (107.0, 108.0, 104.0, 107.5),   # 13 takes bar-12 low -> pullback
+        (107.5, 110.0, 106.0, 109.5),   # 14 takes bar-12 high -> completes
+    ]
+    lv = _ref(_df(rows))
+    assert all(x.formation_index != 12 for x in lv)
+    hit = next(x for x in lv if x.formation_index == 13)
+    assert hit.idm_type == IDMType.IDM_LOW
+    assert hit.price == 104.0
+    assert 12 in hit.forming_candle_indices
+
+
 def test_h4_reference_must_extend_the_active_structure_leg(monkeypatch):
     import indicators.idm_detector as idm_module
 

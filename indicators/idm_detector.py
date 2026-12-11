@@ -680,7 +680,15 @@ class RefCandleIDMDetector:
         ).detect_all()
         dirs = _structure_direction(n, bos)
         leg_events = []
+        external_leg_events = []
         if self.leg_extreme_only:
+            # Direction gate reads external events only: an internal
+            # I-BOS/I-CHOCH inside the leg (e.g. H4 I-CHOCH bearish @483)
+            # must not flip the active-leg direction and block a valid
+            # reference candle (ref 486, pullback low 3717.576 @487). The
+            # leg-extreme baseline still resets at any event (internal
+            # included), otherwise an old external extreme (e.g. 4146.864
+            # @353) blocks every later reference in the leg.
             leg_events = BOSDetector(
                 self.df,
                 swing_length=self.bos_swing_length,
@@ -691,6 +699,9 @@ class RefCandleIDMDetector:
                 break_on_wick=self.bos_break_on_wick,
             ).detect_all()
             leg_events.sort(key=lambda event: event.break_index)
+            external_leg_events = [
+                event for event in leg_events if not event.internal
+            ]
 
         # key -> the best resolution seen for that exact IDM
         best: dict = {}
@@ -703,11 +714,17 @@ class RefCandleIDMDetector:
 
         leg_event_index = 0
         active_leg_event = None
+        external_leg_index = 0
+        active_external_event = None
         for i in range(n):
             while (leg_event_index < len(leg_events)
                    and leg_events[leg_event_index].break_index < i):
                 active_leg_event = leg_events[leg_event_index]
                 leg_event_index += 1
+            while (external_leg_index < len(external_leg_events)
+                   and external_leg_events[external_leg_index].break_index < i):
+                active_external_event = external_leg_events[external_leg_index]
+                external_leg_index += 1
             hi, lo = float(h[i]), float(l[i])
             # An inside bar does not define an independent candle-1 range: its
             # high or low is already contained by the preceding candle.
@@ -719,15 +736,27 @@ class RefCandleIDMDetector:
             allow_bullish = True
             allow_bearish = True
             if self.leg_extreme_only:
+                # Direction passes if either the latest any-kind event or the
+                # latest external event is in that direction (436 needs the
+                # internal I-BOS@434; 486 needs external BOS@460 over the
+                # internal I-CHOCH@483); baseline resets at any event.
                 allow_bullish = bool(
                     active_leg_event is not None
-                    and active_leg_event.direction == BOSDirection.BULLISH
+                    and (
+                        active_leg_event.direction == BOSDirection.BULLISH
+                        or (active_external_event is not None
+                            and active_external_event.direction == BOSDirection.BULLISH)
+                    )
                     and i > active_leg_event.break_index
                     and hi > float(h[active_leg_event.break_index:i].max())
                 )
                 allow_bearish = bool(
                     active_leg_event is not None
-                    and active_leg_event.direction == BOSDirection.BEARISH
+                    and (
+                        active_leg_event.direction == BOSDirection.BEARISH
+                        or (active_external_event is not None
+                            and active_external_event.direction == BOSDirection.BEARISH)
+                    )
                     and i > active_leg_event.break_index
                     and lo < float(l[active_leg_event.break_index:i].min())
                 )
@@ -742,6 +771,12 @@ class RefCandleIDMDetector:
                 j = None
             if j is not None:
                 k = next((m for m in range(j, end) if h[m] > hi), None)
+                # Bearish outside bar taking both edges on the same bar does
+                # not complete the pullback (Part 1 AMBIGUOUS-01 default:
+                # OHLC order breaks the high first, pullback only starts).
+                # That bar becomes its own reference on a later iteration.
+                if k == j and c[j] < o[j]:
+                    k = None
                 leg_is_stale = (self.leg_extreme_only and k is not None
                                 and any(event.direction == BOSDirection.BULLISH
                                         and i < event.break_index < k
@@ -764,6 +799,11 @@ class RefCandleIDMDetector:
                 j = None
             if j is not None:
                 k = next((m for m in range(j, end) if l[m] < lo), None)
+                # Mirror: bullish outside bar taking both edges on the same
+                # bar does not complete the bearish pullback (OLHC order
+                # breaks the low first, pullback only starts).
+                if k == j and c[j] >= o[j]:
+                    k = None
                 leg_is_stale = (self.leg_extreme_only and k is not None
                                 and any(event.direction == BOSDirection.BEARISH
                                         and i < event.break_index < k
