@@ -1665,9 +1665,18 @@ document.addEventListener("DOMContentLoaded", () => {
     state.renderedLevelKeys = visible.map(levelFocusKey);
     const hidden = ordered.length - visible.length;
 
+    const isIdmLevel = (lvl) => {
+      const identity = [lvl.type, lvl.label, lvl.level_type, lvl.sub_type]
+        .filter(Boolean).join(" ").toUpperCase();
+      return lvl.category === "idm" || identity.includes("IDM");
+    };
+
     // Short tag for the level kind (right-end label).
     const levelTag = (lvl) => {
       const t = (lvl.type || "").toUpperCase();
+      // IDM rendering uses one chart annotation regardless of detector family,
+      // rule, or Major/Minor metadata. The level list can retain those details.
+      if (isIdmLevel(lvl)) return "x";
       if (lvl.category === "sr") {
         if (t.includes("SBR")) return "SBR";
         if (t.includes("RBS")) return "RBS";
@@ -1683,17 +1692,10 @@ document.addEventListener("DOMContentLoaded", () => {
         return "OCL";
       }
       if (lvl.category === "qm") return "QM";
-      if (lvl.category === "idm") {
-        return lvl.rule === "two_candle" ? "IDM·2C"
-          : lvl.rule === "ref_candle" ? "IDM·RC" : "IDM";
-      }
       if (lvl.category === "liquidity") return (lvl.type || "").includes("HIGH") ? "EQH" : "EQL";
       if (lvl.category === "bos") return (lvl.type || "").split(" ")[0] || "BOS";
       if (lvl.category === "luap_smc") {
         const sub = (lvl.sub_type || "").toLowerCase();
-        if (sub === "major_idm" || sub === "minor_idm") {
-          return "x";
-        }
         if (sub === "bos") return "BOS";
         if (sub === "choch") return "COCH";
         if (sub === "orderflow") return "OF";
@@ -1860,9 +1862,8 @@ document.addEventListener("DOMContentLoaded", () => {
     };
     // Event suffix: MIT = wicked/mitigated, BRK = body-broken.
     const endTag = (lvl) => {
+      if (isIdmLevel(lvl)) return "x";
       const tag = levelTag(lvl);
-      if (lvl.category === "luap_smc"
-          && (lvl.sub_type === "major_idm" || lvl.sub_type === "minor_idm")) return "x";
       if (lvl.end_kind === "broken") return `${tag}·BRK`;
       if (lvl.end_kind === "mitigated") return `${tag}·MIT`;
       return tag;
@@ -2068,15 +2069,14 @@ document.addEventListener("DOMContentLoaded", () => {
 
       // Shorthand text on the line (broken history: line only).
       // TS tags sit middle-right (75% along the ray), plain text, no bubble.
-      if (lvl.end_kind !== "broken") {
+      if (lvl.end_kind !== "broken" || isIdmLevel(lvl)) {
         const frac = span.extend ? 0.75 : 0.5;
         const anchorTs = span.startTime + (span.endTime - span.startTime) * frac;
         const anchorBar = barAtOrBefore(anchorTs) || span.startTime;
-      const plainCls = lvl.category === "ts"
+      const plainCls = isIdmLevel(lvl)
+          ? "tag-plain idm"
+          : lvl.category === "ts"
           ? ("tag-plain " + ((lvl.type || "").includes("HIGH") ? "ts-high" : "ts-low"))
-          : lvl.category === "idm"
-            ? ("tag-plain " + (lvl.rule === "two_candle" ? "idm-2c"
-              : lvl.rule === "ref_candle" ? "idm-rc" : "idm"))
             : lvl.category === "liquidity"
               ? ("tag-plain " + ((lvl.type || "").includes("HIGH") ? "liq-eqh" : "liq-eql"))
               : lvl.category === "crt"
@@ -2090,9 +2090,10 @@ document.addEventListener("DOMContentLoaded", () => {
                   ? "tag-plain idm luap-x"
               : "tag-dim";
         const luapSub = lvl.sub_type || "";
-        const labelColor = lvl.category !== "luap_smc" ? undefined
+        const labelColor = isIdmLevel(lvl)
+          ? (isAgenticPage ? "#111111" : "#ffd600")
+          : lvl.category !== "luap_smc" ? undefined
           : isAgenticPage ? "#111111"
-          : (luapSub === "major_idm" || luapSub === "minor_idm") ? "#ffd600"
           : luapSub === "choch" ? "#ff9100"
           : luapSub === "bos" ? "#7aa2ff" : undefined;
         pushLabel(anchorBar, lvl.price, endTag(lvl), plainCls, "mid", undefined, labelColor);

@@ -12,6 +12,7 @@ Uses only synthetic OHLCV data with a ``DatetimeIndex`` — no MT5 / live data.
 """
 import re
 import pandas as pd
+import indicators.luap_smc_detector as luap_detector_module
 
 from config.settings import (
     LUAP_SMC_ENABLED,
@@ -29,6 +30,7 @@ from config.settings import (
 )
 from indicators.luap_smc_detector import (
     LuapSMCSuite,
+    LuapStructureDetector,
     LuapSMCRangeFilter,
     DealingRange,
     LuapSMCLevel,
@@ -315,7 +317,7 @@ def test_h4_ref_only_output_keeps_a_valid_idm_after_later_body_break():
         part_structure=False, part_orderflow=False, part_orderblock=False,
     )
     suite._detect_idm_levels = lambda: [broken]
-    suite._detect_bos_events = lambda: []
+    suite._detect_bos_events = lambda idms=None: []
 
     levels = suite.detect_all()
 
@@ -333,18 +335,9 @@ def test_luap_bos_mapping_matches_standalone_and_hides_internal_events():
         bos_swing_tol_atr=0,
     )
 
-    levels = suite._detect_bos_events()
-
-    assert len(levels) == 1
-    bos = levels[0]
-    assert bos.level_type == LuapLevelType.BOS
-    assert bos.direction == LuapDirection.BULLISH
-    assert bos.price == 105
-    assert bos.formation_index == 1
-    assert bos.confirm_index == bos.end_index == 4
-    assert bos.sub_type == "bos"
-    assert bos.label == "BOS"
-    assert not any(lv.label.startswith("I-") for lv in levels)
+    # The raw standalone swing break is only a candidate. Luap must also have
+    # a valid, previously mitigated IDM in the active leg.
+    assert suite._detect_bos_events() == []
 
 
 def test_luap_counts_wick_breaks_without_changing_standalone_bos():
@@ -364,12 +357,7 @@ def test_luap_counts_wick_breaks_without_changing_standalone_bos():
         bos_swing_tol_atr=0,
     )._detect_bos_events()
 
-    assert len(levels) == 1
-    assert levels[0].level_type == LuapLevelType.BOS
-    assert levels[0].direction == LuapDirection.BULLISH
-    assert levels[0].price == 105
-    assert levels[0].formation_index == 1
-    assert levels[0].confirm_index == 4
+    assert levels == []  # no IDM mitigation, so no Luap BOS
 
     bearish_df = _df([
         _r(100, 102, 99, 101), _r(101, 105, 100, 104),
@@ -383,17 +371,129 @@ def test_luap_counts_wick_breaks_without_changing_standalone_bos():
         bearish_df, bos_swing_length=2, bos_internal_length=2,
         bos_swing_tol_atr=0,
     )._detect_bos_events()
-    assert len(bearish_levels) == 1
-    assert bearish_levels[0].direction == LuapDirection.BEARISH
-    assert bearish_levels[0].confirm_index == 5
+    assert bearish_levels == []  # raw wick break is not IDM-authorized
 
 
-def test_luap_suite_emits_only_poi_idm_and_external_structure_without_range_boxes():
+def test_luap_accepts_wick_bos_after_idm_mitigation():
     rows = [
         _r(100, 102, 99, 101), _r(101, 105, 100, 104),
         _r(104, 103, 101, 102), _r(102, 104, 101, 103),
-        _r(103, 106, 102, 105.5),
+        _r(103, 106, 102, 104),  # wick breaks swing high, closes below
     ]
+    df = _df(rows)
+    idm = LuapSMCLevel(
+        LuapLevelType.IDM_LOW, LuapDirection.BULLISH,
+        101.5, 0, 2, confirm_index=2,
+    )
+
+    levels = LuapStructureDetector(
+        df, idms=[idm], swing_length=2, swing_tol_atr=0,
+    ).detect()
+
+    assert len(levels) == 1
+    assert levels[0].level_type == LuapLevelType.BOS
+    assert levels[0].direction == LuapDirection.BULLISH
+    assert levels[0].confirm_index == 4
+
+
+def test_each_idm_mitigation_authorizes_only_one_bos(monkeypatch):
+    rows = [
+        _r(100, 102, 99, 101), _r(101, 105, 100, 104),
+        _r(104, 103, 101, 102), _r(102, 103, 99, 101.5),  # wick mitigation
+        _r(101, 106, 100, 105), _r(105, 104, 100, 102),
+        _r(102, 103, 98, 101),  # next IDM mitigation
+        _r(101, 108, 100, 107),
+    ]
+    df = _df(rows)
+    candidates = [
+        BOSLevel(BOSDirection.BULLISH, 105, 1, 4, df.index[4]),
+        BOSLevel(BOSDirection.BULLISH, 106, 4, 5, df.index[5]),
+        BOSLevel(BOSDirection.BULLISH, 107, 5, 7, df.index[7]),
+    ]
+
+    class CandidateDetector:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def detect_all(self):
+            return candidates
+
+    monkeypatch.setattr(luap_detector_module, "BOSDetector", CandidateDetector)
+    idms = [
+        LuapSMCLevel(LuapLevelType.IDM_LOW, LuapDirection.BULLISH,
+                     100, 0, 1, confirm_index=2),
+        LuapSMCLevel(LuapLevelType.IDM_LOW, LuapDirection.BULLISH,
+                     100, 0, 5, confirm_index=5),
+    ]
+
+    levels = LuapStructureDetector(df, idms=idms).detect()
+
+    assert [level.confirm_index for level in levels] == [4, 7]
+    assert all(level.level_type == LuapLevelType.BOS for level in levels)
+
+
+def test_newer_unmitigated_idm_blocks_an_older_mitigation(monkeypatch):
+    rows = [
+        _r(100, 102, 99, 101), _r(101, 105, 100, 104),
+        _r(104, 103, 101, 102), _r(102, 103, 99, 101.5),
+        _r(101, 104, 96, 98), _r(98, 103, 96, 101),
+        _r(101, 106, 96, 105),
+    ]
+    df = _df(rows)
+    candidate = BOSLevel(BOSDirection.BULLISH, 105, 1, 6, df.index[6])
+
+    class CandidateDetector:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def detect_all(self):
+            return [candidate]
+
+    monkeypatch.setattr(luap_detector_module, "BOSDetector", CandidateDetector)
+    idms = [
+        LuapSMCLevel(LuapLevelType.IDM_LOW, LuapDirection.BULLISH,
+                     100, 0, 1, confirm_index=2),
+        LuapSMCLevel(LuapLevelType.IDM_LOW, LuapDirection.BULLISH,
+                     95, 0, 4, confirm_index=4),
+    ]
+
+    assert LuapStructureDetector(df, idms=idms).detect() == []
+
+
+def test_choch_requires_mitigation_of_the_reversed_legs_idm(monkeypatch):
+    rows = [
+        _r(100, 102, 99, 101), _r(101, 105, 100, 104),
+        _r(104, 103, 101, 102), _r(102, 103, 99, 101.5),
+        _r(101, 106, 100, 105),
+    ]
+    df = _df(rows)
+    candidate = BOSLevel(
+        BOSDirection.BEARISH, 100, 1, 4, df.index[4], is_choch=True,
+    )
+
+    class CandidateDetector:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def detect_all(self):
+            return [candidate]
+
+    monkeypatch.setattr(luap_detector_module, "BOSDetector", CandidateDetector)
+    idm = LuapSMCLevel(
+        LuapLevelType.IDM_LOW, LuapDirection.BULLISH,
+        100, 0, 1, confirm_index=2,
+    )
+
+    levels = LuapStructureDetector(df, idms=[idm]).detect()
+
+    assert len(levels) == 1
+    assert levels[0].level_type == LuapLevelType.CHOCH
+    assert levels[0].direction == LuapDirection.BEARISH
+    assert levels[0].confirm_index == 4
+
+
+def test_luap_suite_emits_only_poi_idm_and_external_structure_without_range_boxes():
+    rows = BULL
     levels = LuapSMCSuite(
         _df(rows), bos_swing_length=2, bos_internal_length=2,
         bos_swing_tol_atr=0,
@@ -404,7 +504,7 @@ def test_luap_suite_emits_only_poi_idm_and_external_structure_without_range_boxe
         LuapLevelType.BOS, LuapLevelType.CHOCH,
         LuapLevelType.ORDERFLOW, LuapLevelType.ORDERBLOCK,
     }
-    assert levels
+    assert levels  # the IDM is present even though no break is IDM-authorized
     assert {lv.level_type for lv in levels} <= allowed
     assert all(lv.sub_type != "dealing_range" for lv in levels)
     assert all(not (lv.level_type in (LuapLevelType.IDM_LOW, LuapLevelType.IDM_HIGH)
@@ -500,7 +600,7 @@ def test_bos_level_present():
     ]
     lv = LuapSMCSuite(_df(rows), bos_swing_length=2,
                       bos_internal_length=2, bos_swing_tol_atr=0)._detect_bos_events()
-    assert len(lv) == 1 and lv[0].level_type == LuapLevelType.BOS
+    assert lv == []  # the candidate break has no prior IDM mitigation
 
 
 def test_choch_type_is_valid_enum_member():

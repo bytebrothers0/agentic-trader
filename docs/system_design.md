@@ -1,4 +1,4 @@
-﻿# System Design â€” Luap SMC Indicator Suite (Standalone, Parts 1-13)
+# System Design â€” Luap SMC Indicator Suite (Standalone, Parts 1-13)
 
 **Project:** agentic-trader  
 **Author:** Bob (Software Architect)  
@@ -13,43 +13,42 @@
 
 ### 1.1 Difficulty analysis
 
-The Luap SMC indicator must be a **full separate build** based on the Luap strategy files (Parts 1-13). The hard constraints are:
+The Luap SMC indicator is the dashboard-specific strategy layer based on the Luap notes. The current market-structure requirements below supersede earlier body-close and range-box assumptions in this draft:
 
-- **Zero logic reuse:** `indicators/luap_smc_detector.py` must have ZERO imports from `idm_detector.py`, `bos_detector.py`, `ob_detector.py`, `liquidity_detector.py`, or any other existing indicator module. Every detection rule must be written fresh from the Luap Parts 1-13 markdown.
-- **Fidelity to Luap rules:** valid pullback (Part 1), inside-bar exclusion (Part 1), IDM shifting on new extreme without taking current IDM (Part 3), BOS confirmed only after IDM sweep (Part 2), CHoCH on protected-level body-close break (Part 2), OrderFlow boxes = entire last opposite move before BOS (Part 4), OrderBlock = single valid OB candle with FVG gap + liquidity-grab wick (Parts 5-6), Eng LQD zone between IDM and Extreme POI (Parts 7/10), Extreme POI hierarchy OF â†’ OB â†’ wick (Part 11), Major vs Minor IDM (Part 12), Protected vs Weak highs/lows + single-leg trap (Part 13).
-- **Recent complete sequence (PRD Section 10):** choose the newest true swept-liquidity event that links causally to a later BOS/CHoCH and valid range. A newer unfinished sweep cannot suppress an earlier complete sequence.
+- **Structure isolation:** Luap may reuse standalone swing candidates, but its BOS/CHoCH events are accepted only after the latest valid IDM in the active leg is mitigated. Luap-specific wick-break handling must not change standalone BOS behavior.
+- **Fidelity to Luap rules:** valid pullback (Part 1), inside-bar exclusion (Part 1), IDM shifting on new extreme without taking current IDM (Part 3), BOS/CHoCH accepted only after active-leg IDM mitigation; wick or body breaks count for Luap, OrderFlow boxes = entire last opposite move before BOS (Part 4), OrderBlock = single valid OB candle with FVG gap + liquidity-grab wick (Parts 5-6), Eng LQD zone between IDM and Extreme POI (Parts 7/10), Extreme POI hierarchy OF â†’ OB â†’ wick (Part 11), Major vs Minor IDM (Part 12), Protected vs Weak highs/lows + single-leg trap (Part 13).
 - **Per-part detectors:** Nine dedicated detector classes, one per logical Luap concept, all composing into a single `LuapSMCSuite` that returns a unified level list.
 - **Operational parity:** same enable/disable flag (`LUAP_SMC_ENABLED`, gated independently of `INDICATORS_ENABLED`), same `/api/indicators?show_luap_smc=â€¦` query-param convention, same per-category level payload shape, same Lightweight Charts rendering path as existing indicators.
 - **No new stack:** vanilla JS only; no React/MUI/Tailwind/Vite.
 
-### 1.2 Selected approach (recent linked sequence)
+### 1.2 Selected approach (IDM-gated structure events)
 
-Build a self-contained `indicators/luap_smc_detector.py` with per-part detectors and a sequence assembler. The assembler:
+Build a self-contained `indicators/luap_smc_detector.py` with per-part detectors and a sequence assembler. The structure pipeline:
 
-1. Detects recent IDM/liquidity sweeps (wick through the level and close back inside).
-2. Tests candidates newest first for a later body-close BOS/CHoCH causally linked to that sweep. Temporal or price proximity alone is not a link.
-3. Continues from the linked break to confirmed swing points and a valid active dealing range.
-4. Selects the newest complete sequence. A newer unfinished sweep cannot hide an earlier complete sequence.
-5. Pairs only opposite-side Protected boundaries with causal provenance. If no valid chain/range exists, return no range and a diagnostic; never fabricate boundaries.
-6. Computes secondary POIs only within selected ranges, up to `LUAP_SMC_MAX_RANGES = 2`.
+1. Detects valid IDM candidates and keeps the newest unmitigated pullback in the active leg.
+2. Uses external swing candidates from the standalone BOS engine without changing its behavior.
+3. Accepts a Luap BOS/CHoCH only after the active leg IDM is strictly breached by wick or body.
+4. Consumes that mitigation after one structure event; additional pivots/range candidates cannot duplicate the event. A new IDM formed after the event must be mitigated before another event is accepted.
+5. Uses accepted structure events to advance internal leg/dealing-range state; no dealing-range rectangle is rendered.
+6. Displays only POI (OB/OF), IDM `x`, and external BOS/COCH chart annotations. The 50% retracement filter is not part of this refinement.
 
-The suite preserves event identity and causal references across detectors. Physical `swing_side` (`high`/`low`) is independent of leg `direction` (`bullish`/`bearish`). It returns levels and explicit range geometry for rendering.
+The suite uses accepted structure events to advance its internal leg/dealing-range state. The chart API returns supported levels, but does not draw dealing-range rectangles or separate swing-point labels.
 
-- Uses Python stdlib and pandas only; no imports from other indicator modules.
+- Uses Python and pandas; Luap consumes candidate swings from the unchanged standalone BOS engine and applies its own IDM mitigation gate.
 - Is invoked by `server.py` behind `show_luap_smc`, returning category `luap_smc`.
-- Is rendered by `web/app.js` with IDM/BOS/CHoCH lines, POI zones, swing labels, and bounded dealing-range rectangles.
+- Is rendered by `web/app.js` with IDM `x`, POI zones, and external BOS/COCH lines; swing labels and range rectangles are hidden.
 
-### 3.2 Recent linked-sequence pipeline (`LuapRecentAnchorDetector`)
+### 3.2 IDM-gated structure pipeline (`LuapStructureDetector`)
 
-**Step A — Swept-liquidity candidates:** detect wick-through plus close-back-inside sweeps; preserve IDM ID, sweep ID, and formation/sweep indices. Order recent candidates first.
+1. Detect valid IDM levels and use the newest valid pullback in each active leg; a newer unmitigated pullback replaces the older IDM.
+2. Obtain external swing candidates from `BOSDetector` with Luap's wick-break setting. This does not modify standalone indicator behavior.
+3. Before accepting a candidate, select the newest eligible IDM formed after the prior accepted structure event. Require a strict wick breach before the candidate break; a body close beyond the level also qualifies.
+4. Match a continuation BOS to the current leg direction and a CHoCH to an IDM from the bias being reversed.
+5. Consume each IDM mitigation after one accepted BOS/CHoCH. Reject further candidates until a new valid IDM forms and is mitigated.
+6. Use accepted structure events to advance the internal dealing-range state. The chart displays no range rectangle or standalone swing labels.
 
-**Step B — Causal structure link:** find a later body-close BOS/CHoCH whose source IDM/sweep and structural level relationship match. A proximity-only match is invalid. Continue searching past newer incomplete candidates.
+The 50% retracement filter is excluded from this refinement. Internal `I-BOS` / `I-COCH` tags remain hidden.
 
-**Step C — Swing provenance:** continue from the linked break into confirmed swing points. Part 13 marks the precise causal swing Protected; qualifying failed/targeted points may be Weak. Preserve `swing_side` separately from `direction` (for example, bullish break target may be a high while the protected HL is a low).
-
-**Step D — Range construction:** pair the Part 13 causal Protected HL/LH with the opposite-side confirmed BOS target swing (HH/LL) from Part 2, when their event provenance belongs to the selected sequence. Derive lower/upper price using physical side. The notes define the causal Protected point and target swing, but not a policy for pairing arbitrary Protected points; do not invent one. If either linked boundary is unavailable, emit no range and explain why.
-
-**Step E — Range contents:** include only IDM, linked BOS/CHoCH, boundary swings, and supported secondary elements belonging to selected ranges.
 ### 3.3 `LuapSMCLevel` dataclass â€” field contract
 
 | Field | Type | Meaning |
@@ -91,14 +90,13 @@ class XxxDetector:
 
 - `LuapPullbackDetector.detect()` â€” Part 1: scans for HH/LL target candles, excludes inside bars, emits `idm_low`/`idm_high` levels with `rule="luap_part_1"`.
 - `LuapIDMDetector.detect()` â€” Part 3: takes pullbacks from `LuapPullbackDetector`, marks the first valid pullback extreme as IDM, shifts IDM on new extreme without taking current IDM, emits with `rule="luap_part_3"`.
-- `LuapStructureDetector.detect()` â€” Part 2: confirms swing HH/LL only after IDM sweep; detects BOS (body-close break of confirmed swing) and CHoCH (body-close break of protected swing), emits `bos`/`choch` with `rule="luap_part_2"`.
+- `LuapStructureDetector.detect()` ? Part 2: accepts external structure candidates only after the latest active-leg IDM is mitigated; counts wick/body breaks and consumes each mitigation after one BOS/CHoCH.
 - `LuapOrderFlowDetector.detect()` â€” Part 4: finds the entire last opposite move before each BOS, emits `orderflow` boxes with `rule="luap_part_4"`, checks mitigation.
 - `LuapOrderBlockDetector.detect()` â€” Parts 5-6: finds the last opposite candle before the move within each OrderFlow, validates FVG gap + liquidity-grab wick, emits `orderblock` with `rule="luap_part_5"`/`"luap_part_6"`, marks mitigated.
 - `LuapEngLQDDetector.detect()` â€” Parts 7/10: finds valid pullbacks between IDM and Extreme POI, emits `eng_lqd` zones with `rule="luap_part_7"`/`"luap_part_10"`, sets `eng_lqd=True`.
 - `LuapExtremePOIDetector.detect()` â€” Part 11: builds OF â†’ OB â†’ wick hierarchy at the extreme, emits `extreme_poi` zones with `rule="luap_part_11"`, mitigation state.
 - `LuapMajorMinorIDMDetector.detect()` â€” Part 12: tags each IDM as `major` (after BOS) or `minor` (before BOS), sets `tier`.
 - `LuapProtectedWeakDetector.detect()` â€” Part 13: labels swing points as `protected` (caused BOS) or `weak` (failed), detects single-leg traps, emits `rule="luap_part_13"`.
-- `LuapRecentAnchorDetector.detect_all()` — Section 10: selects the newest complete swept-liquidity -> causal BOS/CHoCH -> valid range sequence, preserving swing side and provenance; incomplete newer candidates do not suppress it.
 
 ### 3.5 API contract changes
 
@@ -135,15 +133,14 @@ Each Luap SMC level payload:
 | `source_idm_index` / `sweep_index` / `source_break_index` | `int\|null` | linked IDM/sweep/break indices |
 | `swing_side` | `"high"\|"low"\|null` | physical swing side; separate from leg direction |
 
-Range payload: `ranges[]` contains `range_id`, numeric `low`/`high`, `start_time`/`end_time`, low/high boundary event IDs, source sweep ID, and source BOS/CHoCH ID. `analysis_status` and `analysis_reason` explain an empty result without manufacturing chart objects. Frontend uses this geometry to draw a bounded rectangle and groups linked levels by `range_id`. Existing categories are unchanged.
+The API returns Luap levels with their event indices. Any internal dealing-range state is used for sequencing only; the frontend does not render a range rectangle.
 
 ### 3.6 Config additions (`config/settings.py`)
 
 ```python
 # Luap SMC indicator â€” standalone suite built from strategy_notes/luap smc/*.md
-# Parts 1-13. Zero imports from existing indicator modules; all detection logic
-# written fresh from the Luap strategy markdown.
-# Newest complete swept-liquidity -> causal BOS/CHoCH -> range sequence per PRD Section 10.
+# Luap structure candidates require one active-leg IDM mitigation per event.
+# Wick and body breaks count in Luap; standalone BOS behavior is unchanged.
 LUAP_SMC_ENABLED = True          # master switch, independent of INDICATORS_ENABLED
 LUAP_SMC_MAX_PER_SIDE = 8        # cap swept/broken history per direction (newest kept)
 LUAP_SMC_MAX_RANGES = 2          # keep up to two most recent valid dealing ranges
@@ -159,17 +156,18 @@ LUAP_SMC_PART_MAJOR_MINOR = True # Part 12
 LUAP_SMC_PART_PROTECTED_WEAK = True # Part 13
 ```
 
-### 3.7 No-imports audit approach
+### 3.7 Structure isolation and visible output
 
-- `indicators/luap_smc_detector.py` must contain **zero** `import`/`from` statements referencing `indicators.idm_detector`, `indicators.bos_detector`, `indicators.ob_detector`, `indicators.liquidity_detector`, or any other `indicators.*` module.
-- Allowed imports: `from __future__ import annotations`, `typing` (`List`, `Optional`, `Tuple`, `Dict`), `dataclasses` (`dataclass`, `field`), `enum` (`Enum`), `pandas as pd`.
-- Audit method: grep the file for `from indicators.` and `import indicators` â€” must return zero matches. This is acceptance criterion AC-7.
+- Luap reuses the standalone BOS engine only to propose external swing-break candidates. Luap applies its own IDM mitigation requirement and one-event-per-mitigation lifecycle.
+- Keep `indicators/bos_detector.py` standalone behavior unchanged.
+- The dashboard shows only POI (`OB`/`OF`), IDM (`x`), and external BOS/COCH annotations. Do not show dealing-range rectangles, swing-point labels, or internal structure tags.
+- The 50% retracement filter is not part of this update.
 
 ---
 
 ## 4. Program call flow
 
-See `docs/system_design-sequence-diagram.mermaid` for the full flow: request -> recent sweep candidates -> causal BOS/CHoCH link -> Part 13 swing provenance -> linked Protected/target range -> supported POIs -> API geometry/status -> chart rendering.
+See `docs/system_design-sequence-diagram.mermaid` for the full flow: request -> valid IDMs -> latest IDM wick/body mitigation -> one external BOS/CHoCH event -> updated internal leg state -> supported POIs -> API levels -> chart rendering.
 
 ## 5. Anything UNCLEAR
 
@@ -179,7 +177,7 @@ See `docs/system_design-sequence-diagram.mermaid` for the full flow: request -> 
 4. **Timeframe binding:** The user notes drawings are timeframe-bound. MVP is single-timeframe (current chart TF); no HTF parameter added to the API in v1. Parts 14-15 (top-down analysis) explicitly out of scope.
 5. **reference.md content:** `reference.md` in `strategy_notes/luap smc/` is a LuxAlgo/Pine Script "AETHER FLOW SYSTEM" (by Fatich.id), not Luap-authored. Not used for v1 rules; Luap rules come from Parts 1-13 only.
 6. **Range boundary policy:** Part 13 identifies the causal Protected HL/LH that led to the break; Part 2 identifies the confirmed target swing (HH/LL). The active range pairs those linked opposite-side points, using physical high/low provenance. The strategy notes do not specify a general algorithm for pairing arbitrary Protected swings, so no broader pairing is inferred.
-7. **Causal provenance and range rendering:** levels preserve event/source IDs and sweep/break indices. `swing_side` is physical high/low, independent of bullish/bearish direction. `range_id` groups levels and explicit range geometry for chart drawing.
+7. **Structure state and visible chart:** accepted BOS/CHoCH events advance the internal leg. The frontend shows only POI (`OB`/`OF`), IDM `x`, and external BOS/COCH lines; it draws no dealing-range box or swing-point labels.
 
 
 

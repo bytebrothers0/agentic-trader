@@ -45,7 +45,7 @@ The existing dashboard indicators (`idm_detector.py`, `bos_detector.py`, `ob_det
 | Part | Concept | What gets DRAWN on the chart |
 |------|---------|------------------------------|
 | Part 1 | Valid Pullback Identification | Target candle (HH in uptrend / LL in downtrend); inside-bar exclusion marker; pullback confirmation line |
-| Part 2 | Market Structure Mapping | Confirmed swing HH/LL dots; BOS lines (body-close confirmed only after IDM sweep); CHoCH lines (protected-level body-close break) |
+| Part 2 | Market Structure Mapping | One BOS/CHoCH event per active-leg IDM mitigation; wick or body breaks count. |
 | Part 3 | Inducement (IDM) | IDM horizontal level (first valid pullback extreme); IDM-shifting annotation when a new extreme is made without taking IDM |
 | Part 4 | OrderFlows (OF) | Large rectangle covering the entire last opposite move before structural break |
 | Part 5 | OrderBlocks (OB) | Small rectangle on the valid OB candle (last opposite candle before the move) |
@@ -81,7 +81,7 @@ The existing dashboard indicators (`idm_detector.py`, `bos_detector.py`, `ob_det
 |----|-------------|------------------|-------------------|----------|
 | US-1 | Dashboard trader | A master "Luap SMC" toggle in the indicator settings drawer plus per-part toggles (pullback/IDM, BOS/CHoCH, OrderFlow, OrderBlock, Eng LQD, Extreme POI, Major/Minor tier, protected/weak labels) | I can enable the whole suite or individual drawn elements like every other indicator | P0 |
 | US-2 | Dashboard trader | IDM levels drawn as horizontal rays, colour-coded by direction (bullish=green, bearish=red) and state (active=solid, swept=dashed/faded, broken=thin gray), with tier labels "Major IDM"/"Minor IDM" | I can see inducement levels, whether they were swept or broken, and their probability tier at a glance | P0 |
-| US-3 | Dashboard trader | BOS lines (dashed, body-close confirmed after IDM sweep) and CHoCH lines (protected-level body-close break) drawn across confirmed swing highs/lows | I can distinguish a confirmed BOS from a mere wick sweep, and spot trend reversals via CHoCH | P0 |
+| US-3 | Dashboard trader | The active leg IDM must be wick/body mitigated before one BOS/CHoCH event is accepted; standalone BOS behavior stays unchanged. | I can read structure without duplicate break labels | P0 |
 | US-4 | Dashboard trader | OrderFlow rectangles (full last opposite move before BOS) and OrderBlock rectangles (single valid OB candle with FVG gap + liquidity-grab wick) | I can see the institutional "container" zone and the precise entry candle | P0 |
 | US-5 | Dashboard trader | Eng LQD zones (between IDM and Extreme POI) and Extreme POI zones (OF → OB → wick refinement hierarchy) with mitigation state | I can identify the highest-probability setup (Eng LQD sweep into Extreme) and know when the extreme is mitigated | P1 |
 | US-6 | Dashboard trader | Protected vs Weak high/low labels plus single-leg trap annotation on swing points | I know where stops are truly located and which levels are likely to be swept | P1 |
@@ -123,7 +123,7 @@ The Luap SMC indicator suite spans backend detection, configuration, API exposur
 | Luap Part | Concept | Detection logic (fresh, standalone) | Chart drawing |
 |-----------|---------|-------------------------------------|---------------|
 | Part 1 | Valid Pullback Identification | Target-candle HH/LL tracking; inside-bar exclusion; pullback confirmed when subsequent candle's wick OR body breaks target's opposite extreme; target shifts on new HH/LL | Target candle marker; inside-bar skip marker; pullback confirmation line |
-| Part 2 | Market Structure Mapping | Confirmed swing HH/LL only after IDM sweep; BOS = body-close break of confirmed swing; CHoCH = body-close break of protected swing point | Swing HH/LL dots; BOS dashed lines; CHoCH lines |
+| Part 2 | Market Structure Mapping | One BOS/CHoCH event per active-leg IDM mitigation; wick or body breaks count. |
 | Part 3 | Inducement (IDM) | First valid pullback extreme = IDM; IDM shifts to newer pullback when new extreme made without taking current IDM | IDM horizontal level; IDM-shift annotation |
 | Part 4 | OrderFlows (OF) | Entire last opposite move (series of same-colored candles) before structural break | Large OF rectangle from first-candle extreme to last-candle extreme |
 | Part 5 | OrderBlocks (OB) | Last opposite candle before the impulsive move | Small OB rectangle on that candle |
@@ -144,7 +144,7 @@ The Luap SMC indicator suite spans backend detection, configuration, API exposur
 | FR-02 | `config/settings.py`: `LUAP_SMC_ENABLED` (default False), `LUAP_SMC_MAX_PER_SIDE`, per-part toggle flags | P0 | Must | — |
 | FR-03 | `server.py`: import `LUAP_SMC_ENABLED`; add `show_luap_smc` query param to `GET /api/indicators`; return levels under category `"luap_smc"` | P0 | Must | — |
 | FR-04 | Each level payload: `category`, `type` (idm_low/idm_high/bos/choch/of/ob/eng_lqd/extreme_poi), `rule` = `"luap_part_N"`, `tier` (major/minor), `state` (active/swept/broken), `direction` (bullish/bearish), `price`, `formation_index`, `confirm_index`, `forming_candle_indices`, `end_time`, `end_kind` | P0 | Must | Parts 1-13 |
-| FR-05 | Sweep = wick through IDM + close back inside → `state: "swept"`; Break = body close through → `state: "broken"` | P0 | Must | Part 8 |
+| FR-05 | Wick or body crossing an active IDM counts as mitigation for Luap structure mapping. UI lifecycle state may still distinguish swept and broken | P0 | Must | Part 3 |
 | FR-06 | IDM shifts to newer pullback extreme when a new HH/LL is made without taking the current IDM | P0 | Must | Parts 1, 3 |
 | FR-07 | Inside bars are non-events and ignored (no level formed on an inside bar) | P0 | Must | Part 1 |
 | FR-08 | Major IDM = formed after a BOS; Minor IDM = formed before a BOS; visual distinction required | P1 | Should | Part 12 |
@@ -152,8 +152,8 @@ The Luap SMC indicator suite spans backend detection, configuration, API exposur
 | FR-10 | OrderBlock rectangles drawn on single valid OB candle with FVG gap + liquidity-grab wick; mitigated OB faded | P0 | Must | Parts 5, 6 |
 | FR-11 | Eng LQD zone drawn between IDM and Extreme POI | P1 | Should | Part 7 |
 | FR-12 | Extreme POI zone drawn with OF → OB → wick refinement hierarchy and mitigation state | P1 | Should | Part 11 |
-| FR-13 | BOS lines drawn as dashed lines across confirmed swing highs/lows (body-close confirmed only after IDM sweep) | P0 | Must | Part 2 |
-| FR-14 | CHoCH lines drawn across protected swing points broken by body close | P0 | Must | Part 2 |
+| FR-13 | Luap BOS candidates require active-leg IDM mitigation by wick or body; consume the mitigation after one BOS | P0 | Must | Part 2 |
+| FR-14 | CHoCH breaks the protected swing by wick or body after the reversed-leg IDM is mitigated; consume the mitigation once | P0 | Must | Part 2 |
 | FR-15 | Protected vs Weak high/low labels + single-leg trap annotation | P1 | Should | Part 13 |
 | FR-16 | Frontend: `state.indicators.luap_smc` master toggle + per-part toggles; `LUAP_SMC_ENABLED` mirrored in `web/app.js` | P0 | Must | — |
 | FR-17 | Frontend: render Luap SMC levels on Lightweight Charts — rays for IDM/BOS/CHoCH, boxes for OF/OB/Eng LQD/Extreme POI, colour-coded by direction/state/tier | P0 | Must | Parts 1-13 |
@@ -173,8 +173,8 @@ The indicator reuses the existing dashboard layout (no new pages, modals, or bui
 - **Master switch** (`web/app.js`): `const LUAP_SMC_ENABLED = false;` mirrored from `config/settings.py`; `state.indicators.luap_smc` boolean.
 - **Chart rendering** (Lightweight Charts pane):
   - IDM levels: horizontal ray from `formation_index` to right edge (or to `sweep_index`/`broken_index` if resolved). Bullish = green family, Bearish = red family. Active = solid; Swept = dashed/faded; Broken = thin gray dotted. Major = thicker + label "Major IDM"; Minor = thinner + label "Minor IDM".
-  - BOS lines: dashed line across confirmed swing high/low.
-  - CHoCH lines: line across protected swing point broken by body close.
+  - BOS lines: external lines rendered only after active-leg IDM mitigation; Luap counts wick breaks.
+  - CHoCH lines: external protected-swing breaks after active-leg IDM mitigation; Luap counts wick breaks.
   - OrderFlow boxes: rectangle from first-candle extreme to last-candle extreme of the last opposite move before BOS.
   - OrderBlock boxes: small rectangle on the valid OB candle; FVG gap marker; liquidity-grab wick highlight; faded if mitigated.
   - Eng LQD zones: zone box between IDM and Extreme POI.
@@ -201,166 +201,60 @@ No new UI framework, no new build step, no React/MUI/Tailwind.
 | AC-1 | `config/settings.py` defines `LUAP_SMC_ENABLED` (default False) and it is imported in `server.py` | Read settings.py; confirm import + usage in `get_indicators` |
 | AC-2 | `GET /api/indicators?show_luap_smc=true` returns levels with `"category": "luap_smc"` when enabled; empty/disabled payload otherwise | Call endpoint; inspect JSON |
 | AC-3 | Each returned level has `rule` starting with `"luap_part_"`, `tier` in (`major`, `minor`), `state` in (`active`, `swept`, `broken`), `price`, `direction`, `formation_index`, `confirm_index`, `forming_candle_indices` | Inspect response schema |
-| AC-4 | Sweep = wick through + close back inside → `swept: true`; body close through → `broken: true` | Unit-check detector logic against synthetic OHLCV |
+| AC-4 | IDM mitigation is any strict wick breach; a body close through also counts. Both can authorize the later structure break. | Synthetic OHLCV for wick-through and body-through cases |
 | AC-5 | IDM shifts to newer pullback extreme on new HH/LL without taking current IDM | Synthetic data test: two pullbacks, new extreme, confirm older IDM dropped |
 | AC-6 | Inside bars are ignored (no level formed on an inside bar) | Synthetic data test with inside-bar sequence |
-| AC-7 | No imports from `idm_detector.py`, `bos_detector.py`, `ob_detector.py`, `liquidity_detector.py` in `luap_smc_detector.py` | Grep/import audit of the new detector module |
+| AC-7 | Luap may reuse external swing candidates, but its BOS/CHoCH output requires a valid, mitigated IDM; the standalone BOS indicator remains unchanged. | Compare Luap output and standalone output on the same OHLCV |
 | AC-8 | Frontend `state.indicators.luap_smc` toggle exists; master switch `LUAP_SMC_ENABLED` reflected; per-part toggles present | Inspect `web/app.js` and `web/agenticdashboard.html` |
-| AC-9 | Luap SMC elements render on Lightweight Charts: IDM rays, BOS/CHoCH lines, OF boxes, OB rectangles, Eng LQD zones, Extreme POI zones, Major/Minor labels, Protected/Weak labels | Visual smoke test of `web/agenticdashboard.html` |
+| AC-9 | Luap chart output shows only POI zones (OB/OF), IDM `x` markers, and external BOS/COCH lines. No dealing-range box or separate swing-point labels. | Visual check in the dashboard |
 | AC-10 | Existing indicators (IDM, BOS, OB, etc.) continue to work unchanged | Regression: `/api/indicators` without `show_luap_smc` returns existing categories unchanged |
 | AC-11 | No React/MUI/Tailwind/Vite introduced; build remains `python server.py` (FastAPI) | Confirm no new `package.json` dependencies or build steps |
 | AC-12 | All code comments in English | Code review of new detector + frontend changes |
 
 ---
 
-## 9. Dealing-Range Scope Refinement
+## 9. Current Market-Structure Mapping Refinement
 
-### 9.1 Restated Requirement (Concise)
+This section supersedes earlier requirements in this PRD that called for visible dealing-range boxes, swing-point labels, body-close-only structure breaks, or multiple structure events from one IDM mitigation.
 
-The indicator must stop printing every historical/past Luap SMC level on the chart. Instead, it must draw only the levels inside the current dealing range, limited to the two most recent dealing ranges. Per dealing range, it draws: the IDM sweep (level + swept state), the BOS/CHoCH prior to the swing point, the swing point (Protected/Weak level defining the range boundary), and the current dealing range boundaries. IDM variations such as Engineering Liquidity (Eng LQD) are retained despite being IDM variations.
+### 9.1 Structure Event Sequence
 
-### 9.2 Scope Change
+- The latest valid, unmitigated pullback in the active leg is the active IDM (`x`).
+- A strict wick breach of the IDM counts as mitigation. A candle body close beyond the IDM also counts; a close back inside is not required.
+- Once the active IDM is mitigated, the relevant swing extreme is confirmed. A later wick or body break of that structure level can emit one BOS in the active direction.
+- A CHoCH is the opposite-direction break of the protected structure level. It also requires a newly formed IDM for the leg being reversed and mitigation of that IDM before the CHoCH break.
+- One IDM mitigation authorizes at most one BOS or CHoCH. Further pivot/range candidates are ignored until a new valid IDM forms and is mitigated. The newest valid pullback replaces an older, unmitigated IDM.
+- A structure break advances the internal leg/dealing-range state. Dealing-range geometry is not drawn.
+- The 50% retracement filter is excluded from the current implementation refinement.
+- Luap uses wick breaks for BOS/CHoCH; the standalone BOS indicator retains its existing behavior.
 
-| Aspect | Before (Parts 1-13 baseline) | After (refinement) |
-|--------|------------------------------|--------------------|
-| IDM levels | All detected IDM levels drawn across full history | Only IDMs inside the two most recent dealing ranges drawn; old/past IDMs outside suppressed |
-| BOS/CHoCH | All detected BOS/CHoCH lines drawn across history | Only BOS/CHoCH inside the two most recent dealing ranges drawn |
-| Swing points | All Protected/Weak swing labels drawn | Only swing points bounding the two most recent dealing ranges drawn |
-| Dealing range boundaries | Not explicitly drawn as a bounded zone | Current dealing range boundaries drawn (bounded by confirmed swing points) |
-| IDM variations | Eng LQD drawn as its own zone | Eng LQD retained even though IDM variation; drawn inside active dealing range |
-| History depth | Unlimited history | Max two most recent dealing ranges |
+### 9.2 Visible Chart Output
 
-### 9.3 What Gets Drawn Per Dealing Range
+Only these annotations are displayed:
 
-For each of the two most recent dealing ranges, the indicator draws:
+1. POI zones: `OB` or `OF`.
+2. Inducement: `x`.
+3. External structure breaks: `BOS` or `COCH`.
 
-1. **IDM sweep** — the IDM horizontal level plus its swept state (wick-through-IDM + close back inside = swept; body close through = broken). One IDM sweep per dealing range.
-2. **BOS prior to the swing point** — the BOS/CHoCH line that preceded and led into the swing point defining the range. Body-close confirmed.
-3. **Swing point** — the Protected/Weak high/low level that forms the range boundary.
-4. **Dealing range boundaries** — the upper and lower bounds of the dealing range, bounded by confirmed swing points.
-5. **IDM variations** — Engineering Liquidity (Eng LQD) zone between IDM and Extreme POI, retained as an IDM variation.
+Do not draw a dealing-range rectangle, separate swing-point labels, or internal `I-BOS` / `I-COCH` tags.
 
-### 9.4 What Gets Filtered Out
-
-- All historical/past IDM levels outside the two most recent dealing ranges
-- All historical BOS/CHoCH lines outside the two most recent dealing ranges
-- All swing points / Protected/Weak labels outside the two most recent dealing ranges
-- All levels (OrderFlow, OrderBlock, Extreme POI, etc.) not inside a dealing range
-- Any IDM beyond the most recent one within an active dealing range
-
-### 9.5 Conceptual Reference (Parts 14-15, Single-Timeframe Only)
-
-Parts 14 (Top-Down Analysis Workflow) and 15 (Real Chart Case Study) are used as conceptual reference only — NOT to implement HTF/LTF multi-timeframe top-down analysis. The indicator remains single-timeframe bound. Concepts encoded:
-
-- A dealing range is bounded by confirmed swing points.
-- Only levels inside the active dealing range matter; old levels outside the range are noise.
-- What leads to the current dealing range (IDM sweep + BOS prior to swing point) is signal; everything else is noise.
-
-### 9.6 Acceptance Criteria (Verifiable)
+### 9.3 Acceptance Criteria
 
 | ID | Criterion | How Verified |
 |----|-----------|--------------|
-| AC-13 | On a chart with N historical IDMs across history, only IDMs inside the two most recent dealing ranges render; old IDMs outside do not render | Synthetic data with IDMs inside/outside ranges; inspect rendered levels |
-| AC-14 | Each of the two most recent dealing ranges shows exactly one IDM sweep + one BOS + one swing boundary + range boundaries | Inspect level payload count per dealing range |
-| AC-15 | Eng LQD (IDM variation) is retained and drawn inside the active dealing range despite being an IDM variation | Verify Eng LQD zone present within dealing range |
-| AC-16 | No more than two dealing ranges are ever drawn simultaneously | Inspect range count in rendered output |
-| AC-17 | All levels drawn have `rule` starting with `luap_part_` and price within min/max of an active dealing range | Schema + range-membership check |
+| AC-13 | A BOS or CHoCH is absent when no valid active-leg IDM has been mitigated before its break. | Synthetic data and browser chart inspection |
+| AC-14 | Wick-through and body-through IDM mitigation both qualify. | Synthetic OHLCV with the candle closing on either side of the level |
+| AC-15 | One IDM mitigation cannot emit multiple BOS/CHoCH events, even if separate swing and range candidates break afterward. | Synthetic data with two candidate breaks and one mitigation |
+| AC-16 | A newer unmitigated valid IDM blocks an older IDM's mitigation from authorizing a break. | Synthetic data with an old swept IDM and a newer active IDM |
+| AC-17 | A later event requires a newly formed IDM after the prior BOS/CHoCH, followed by its mitigation. | Synthetic multi-leg data |
+| AC-18 | Standalone BOS behavior is unchanged while Luap counts wick breaks. | Compare standalone and Luap output |
+| AC-19 | The chart shows only POI (`OB`/`OF`), IDM (`x`), and external `BOS`/`COCH` annotations. | Browser inspection |
+| AC-20 | No 50% retracement gate is applied. | Boundary cases with shallow retracement |
 
-### 9.7 Constraints (Unchanged from Baseline)
+### 9.4 Constraints
 
-- FastAPI + vanilla JS only; no React/MUI/Tailwind/Vite/new build toolchain
-- Single-timeframe bound — no HTF/LTF multi-timeframe analysis
-- English comments only
-- Zero imports from other indicator modules (`idm_detector.py`, `bos_detector.py`, `ob_detector.py`, `liquidity_detector.py`, etc.) — all detection logic standalone in `luap_smc_detector.py`
-
-This section modifies Section 4 (Scope), Section 6.2 (Requirements Pool), and Section 7 (Acceptance Criteria) accordingly.
-
----
-
-## 10. Detection Order Refinement: Recent Swept Liquidity Linked to Structure
-
-### 10.1 Restated Requirement
-
-Find a recent swept-liquidity event that comes before and is structurally linked to a BOS or CHoCH, then continue the structure analysis from that event. Do not require the single newest swept IDM to have a later BOS/CHoCH: a newer, unfinished sweep must not hide an earlier recent sweep that does lead into a valid structure break and active dealing range.
-
-1. Identify recent liquidity sweeps (wick through the relevant liquidity level and close back on the originating side), retaining the candle index, physical price, and high/low side.
-2. Find a subsequent body-close BOS or CHoCH that is causally associated with a candidate sweep. The structure break must occur after the sweep and be consistent with the relevant swing/level; arbitrary proximity alone is not sufficient linkage.
-3. Starting from the linked sweep -> BOS/CHoCH sequence, continue identifying the resulting confirmed swing points and active dealing-range boundaries.
-4. Compute and render the relevant IDM, BOS/CHoCH, range boundaries, and valid secondary elements (OrderFlow, OrderBlock, Eng LQD, Extreme POI) from that active structure.
-
-When several valid linked sequences exist, prefer the most recent complete sequence. Keep a recent incomplete sweep available as context if useful, but it must not suppress a valid earlier sequence. If no recent sweep can be linked to a valid BOS/CHoCH and range, do not fabricate a dealing range or substitute unrelated levels.
-
-### 10.2 Scope Change
-
-| Aspect | Before (collect-all-then-filter) | After (linked-sequence-first) |
-|--------|----------------------------------|-------------------------------|
-| Detection entry point | Scan entire history for all IDMs, then filter | Select a recent complete swept-liquidity -> BOS/CHoCH sequence |
-| IDM chain | All historical IDMs collected regardless of recency | Retain only sweep events linked to selected recent structure sequences |
-| BOS/CHoCH | All historical BOS/CHoCH detected, then filtered | Require a subsequent, related body-close break for each selected sweep sequence |
-| Swing points | All Protected/Weak labels across history | Continue from each selected break to confirmed swing points bounding the active range |
-| Dealing range construction | Collected all, filtered to max 2 most recent ranges | Build from the recent linked sequence; keep at most 2 most recent valid ranges |
-| If fewer than 2 ranges | Return empty | Keep available valid ranges; never invent one |
-
-### 10.3 New Detection Pipeline Order
-
-For each dealing range, detection runs in this order:
-
-**Step A - Find recent swept-liquidity candidates**
-- Detect recent liquidity sweeps (wick through a meaningful liquidity level and close back on the originating side), recording the exact candle, level, and physical swing side.
-- Do not stop at the newest sweep if it has no subsequent related structure break; continue checking recent candidates for a complete sequence.
-- Prefer the most recent candidate that forms a valid sequence; assign its range identity to that sequence.
-
-**Step B - Link the sweep to BOS/CHoCH**
-- From each recent candidate, find a later body-close BOS or CHoCH structurally associated with the swept level and ensuing price action.
-- Preserve causal ordering and correct high/low side. Do not link solely because two events are near each other in time or price.
-- A later unfinished sweep does not invalidate an earlier recent candidate with a valid linked break.
-
-**Step C - Continue structure and identify swing points**
-- From the linked BOS/CHoCH, identify the confirmed swing high/low points that bound the resulting active dealing range.
-- Label Protected/Weak per Part 13 while preserving each swing point's physical high/low side.
-
-**Step D - Continue range analysis and detect its elements**
-- Compute OrderFlow boxes (Part 4), OrderBlock rectangles (Parts 5-6), Eng LQD zones (Part 7), and Extreme POI zones (Part 11) from the selected active range and its linked structure.
-
-### 10.4 What Gets Drawn Per Dealing Range
-
-Per dealing range (max 2 most recent valid ranges):
-
-1. The linked IDM/liquidity sweep and its swept state.
-2. The related BOS/CHoCH that follows the sweep and its confirmation.
-3. The confirmed swing point(s) and physical high/low prices defining the range boundaries.
-4. The active dealing-range boundaries.
-5. Valid IDM variations and secondary POIs, including Engineering Liquidity, OrderFlow, OrderBlock, and Extreme POI where supported by the linked range.
-
-### 10.5 What Gets Filtered Out
-
-- Historical sweeps and BOS/CHoCH events unrelated to the selected recent complete sequence(s).
-- A newer incomplete sweep must not suppress an earlier recent complete sweep -> BOS/CHoCH sequence.
-- Swing points / Protected/Weak labels outside the selected bounded dealing ranges.
-- Levels that cannot be tied to a selected active dealing range.
-- Any invented range or price where no valid linked sweep -> BOS/CHoCH -> range sequence exists.
-
-### 10.6 Acceptance Criteria (Verifiable)
-
-| ID | Criterion | How Verified |
-|----|-----------|--------------|
-| AC-18 | With a recent swept-liquidity event followed by its related BOS or CHoCH, the API returns the linked sequence and continues into the resulting active dealing range | Exercise the live H1 endpoint with XAUUSD data; inspect sweep, break, swing boundaries, and range payload |
-| AC-19 | A newer swept event without a subsequent related BOS/CHoCH does not hide an earlier recent complete sweep -> break sequence | Provide OHLCV containing an earlier complete sequence and a later unfinished sweep; confirm the complete sequence remains selected |
-| AC-20 | Every selected BOS/CHoCH occurs after and is structurally linked to its sweep; physical price and high/low side are preserved | Inspect event indices, linkage metadata, and level side in API output |
-| AC-21 | Analysis continues from the linked break to confirmed swing points and renders the resulting active dealing range with valid boundaries | Inspect live XAUUSD H1 chart and API payload for the linked range |
-| AC-22 | At most two recent valid dealing ranges are output; if fewer exist, retain available ranges and never fabricate one | Check range count on live and synthetic data, including data with no valid sequence |
-| AC-23 | Unrelated historical sweeps and structure breaks outside selected recent complete sequences are not rendered | Inspect chart/API output with distant unrelated historical events |
-| AC-24 | All output levels carry `rule` starting with `luap_part_`; each range level has valid price and correct membership in the active range | Schema, physical-side, and range-membership checks |
-
-### 10.7 Constraints (Unchanged from Baseline)
-
-- FastAPI + vanilla JS only; no React/MUI/Tailwind/Vite/new build toolchain.
-- Single-timeframe bound - no HTF/LTF multi-timeframe analysis.
-- English comments only.
-- Zero imports from other indicator modules - all detection logic standalone in `indicators/luap_smc_detector.py`.
-- Parts 1-13 in scope; Parts 14-15 excluded.
-
----
-## 8. End of PRD
-
-**Next step (by Team Leader):** Route this PRD to Bob (Architect) for `docs/system_design.md`, then Eve (Project Planner) for `docs/tasks.md`, then Alex (Engineer) for implementation.
+- FastAPI and vanilla JavaScript only.
+- Single-timeframe operation: use the currently selected chart timeframe.
+- Do not change standalone IDM/BOS indicator behavior as part of Luap-specific mapping.
+- No visible dealing-range boxes or swing-point labels.
+- Code comments remain in English.

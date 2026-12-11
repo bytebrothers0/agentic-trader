@@ -363,125 +363,114 @@ class LuapIDMDetector:
 # ===========================================================================
 
 class LuapStructureDetector:
-    """Part 2: Market Structure Mapping.
+    """Map external swing candidates only after the active leg's IDM is taken.
 
-    Confirms swing HH/LL only after the IDM is swept. Detects:
-    - BOS: body-close break of a confirmed swing (trend continuation)
-    - CHoCH: body-close break of a protected swing point (trend reversal)
+    A strict wick breach counts as mitigation, including a close through the
+    level. Each accepted BOS/CHoCH consumes that leg's IDM; later pivot or range
+    candidates must wait for a newly formed and mitigated IDM. The standalone
+    BOS detector's behavior remains unchanged.
     """
 
     def __init__(
         self,
         df: pd.DataFrame,
         idms: Optional[List[LuapSMCLevel]] = None,
+        swing_length: int = 25,
+        internal_length: int = 3,
+        swing_tol_atr: float = 0.05,
     ):
         self.df = df
         self.idms = list(idms or [])
+        self.swing_length = max(1, int(swing_length))
+        self.internal_length = max(1, int(internal_length))
+        self.swing_tol_atr = max(0.0, float(swing_tol_atr))
 
     def detect(self) -> List[LuapSMCLevel]:
-        h = self.df["high"].values
-        l = self.df["low"].values
-        c = self.df["close"].values
-        n = len(h)
+        if len(self.df) < 2:
+            return []
+        candidates = BOSDetector(
+            self.df,
+            swing_length=self.swing_length,
+            internal_length=self.internal_length,
+            show_internal=False,
+            swing_tol_atr=self.swing_tol_atr,
+            break_on_wick=True,
+        ).detect_all()
+        high = self.df["high"].values
+        low = self.df["low"].values
         levels: List[LuapSMCLevel] = []
+        last_break_index = -1
 
-        # Build list of IDM sweep events: (idm_price, idm_idx, direction, swept_index)
-        sweep_events: List[Tuple[float, int, LuapDirection, int]] = []
-        for idm in self.idms:
-            idm_idx = idm.formation_index
-            idm_price = idm.price
-            idm_dir = idm.direction
-            swept = None
-            for k in range(idm_idx + 1, n):
-                if idm_dir == LuapDirection.BULLISH and l[k] < idm_price and c[k] > idm_price:
-                    swept = k
-                    break
-                if idm_dir == LuapDirection.BEARISH and h[k] > idm_price and c[k] < idm_price:
-                    swept = k
-                    break
-            if swept is not None:
-                sweep_events.append((idm_price, idm_idx, idm_dir, swept))
+        for candidate in candidates:
+            if candidate.internal or candidate.kind.startswith("I-"):
+                continue
+            event_direction = (LuapDirection.BULLISH
+                               if candidate.direction == BOSDirection.BULLISH
+                               else LuapDirection.BEARISH)
+            # For CHoCH, the mitigated IDM belongs to the bias being reversed.
+            expected_idm_direction = (
+                LuapDirection.BEARISH if event_direction == LuapDirection.BULLISH
+                else LuapDirection.BULLISH
+            ) if candidate.is_choch else event_direction
+            break_index = candidate.break_index
 
-        # For each sweep, the swing extreme preceding the IDM is now "confirmed".
-        # Watch for a body-close break of the confirmed swing → BOS,
-        # or a body-close break of the protected swing → CHoCH.
-        for (idm_price, idm_idx, idm_dir, swept_idx) in sweep_events:
-            # Find the swing extreme that preceded this IDM.
-            # Bullish IDM: the HH before the pullback. Bearish IDM: the LL before.
-            swing_price: float
-            swing_idx: int
-            if idm_dir == LuapDirection.BULLISH:
-                # swing = highest high before idm_idx (the target candle's high)
-                seg_h = h[:idm_idx]
-                if len(seg_h) == 0:
-                    continue
-                swing_idx = int(max(range(len(seg_h)), key=lambda k: seg_h[k]))
-                swing_price = float(seg_h[swing_idx])
-            else:
-                seg_l = l[:idm_idx]
-                if len(seg_l) == 0:
-                    continue
-                swing_idx = int(min(range(len(seg_l)), key=lambda k: seg_l[k]))
-                swing_price = float(seg_l[swing_idx])
+            leg_idms = [
+                idm for idm in self.idms
+                if idm.level_type in (LuapLevelType.IDM_LOW, LuapLevelType.IDM_HIGH)
+                and idm.direction == expected_idm_direction
+                and (idm.confirm_index if idm.confirm_index is not None
+                     else idm.formation_index) > last_break_index
+                and (idm.confirm_index if idm.confirm_index is not None
+                     else idm.formation_index) < break_index
+            ]
+            if not leg_idms:
+                continue
 
-            # After sweep, watch for body-close break of the confirmed swing.
-            confirmed = False
-            for k in range(swept_idx + 1, n):
-                body_close = c[k]
-                if not confirmed:
-                    # The swing becomes confirmed after the sweep; we mark the
-                    # confirmed swing point at the sweep bar.
-                    confirmed = True
-                    # Emit a "confirmed swing" marker (not a BOS/CHoCH yet)
-                    levels.append(_make_level(
-                        LuapLevelType.BOS, idm_dir,
-                        swing_price, swing_idx, self.df, "luap_part_2",
-                        "bos", "Confirmed Swing",
-                        f"Luap SMC: confirmed swing ({idm_dir.value}) after IDM sweep (Part 2)",
-                        indices=[swing_idx, swept_idx],
-                    ))
-                # BOS: body-close break of confirmed swing in same direction
-                if idm_dir == LuapDirection.BULLISH and body_close > swing_price:
-                    levels.append(_make_level(
-                        LuapLevelType.BOS, LuapDirection.BULLISH,
-                        swing_price, k, self.df, "luap_part_2",
-                        "bos", "BOS",
-                        f"Luap SMC: BOS (bullish) body-close above confirmed swing (Part 2)",
-                        indices=[swing_idx, swept_idx, k],
-                        confirm_index=k,
-                        end_index=k,
-                        end_kind="broken",
-                        state="BROKEN",
-                    ))
+            # The most recent valid pullback replaces older candidates. An
+            # older mitigation cannot authorize a break while a newer IDM is
+            # still active and unswept.
+            idm = max(leg_idms, key=lambda item: (
+                item.confirm_index if item.confirm_index is not None
+                else item.formation_index,
+                item.formation_index,
+            ))
+            available_index = (idm.confirm_index if idm.confirm_index is not None
+                               else idm.formation_index)
+            mitigation_index = None
+            for k in range(available_index + 1, break_index):
+                if idm.direction == LuapDirection.BULLISH and low[k] < idm.price:
+                    mitigation_index = k
                     break
-                if idm_dir == LuapDirection.BEARISH and body_close < swing_price:
-                    levels.append(_make_level(
-                        LuapLevelType.BOS, LuapDirection.BEARISH,
-                        swing_price, k, self.df, "luap_part_2",
-                        "bos", "BOS",
-                        f"Luap SMC: BOS (bearish) body-close below confirmed swing (Part 2)",
-                        indices=[swing_idx, swept_idx, k],
-                        confirm_index=k,
-                        end_index=k,
-                        end_kind="broken",
-                        state="BROKEN",
-                    ))
+                if idm.direction == LuapDirection.BEARISH and high[k] > idm.price:
+                    mitigation_index = k
                     break
+            if mitigation_index is None:
+                continue
 
-            # CHoCH: body-close break of the protected swing (opposite side)
-            # Protected swing = the swing point on the opposite side of the range.
-            # We look for a body close through the protected level after BOS.
-            # (Simplified: emit CHoCH when price breaks the opposite extreme.)
-            # This is detected from the swing points tracked by ProtectedWeakDetector;
-            # here we emit a basic CHoCH when structure flips.
-            # The full CHoCH logic relies on protected levels from Part 13.
+            tag = "COCH" if candidate.is_choch else "BOS"
+            level_type = LuapLevelType.CHOCH if candidate.is_choch else LuapLevelType.BOS
+            levels.append(_make_level(
+                level_type,
+                event_direction,
+                candidate.price,
+                candidate.extreme_index,
+                self.df,
+                "luap_part_2",
+                "choch" if candidate.is_choch else "bos",
+                tag,
+                f"{tag}: {event_direction.value.upper()} after IDM mitigation",
+                indices=[*candidate.forming_candle_indices, mitigation_index],
+                confirm_index=break_index,
+                end_index=break_index,
+                end_kind="active",
+                state="FRESH",
+            ))
+            # Consume the mitigation: a second swing/range candidate cannot
+            # print another event until a new IDM forms and is mitigated.
+            last_break_index = break_index
 
         return levels
 
-
-# ===========================================================================
-# Part 4 — LuapOrderFlowDetector  (OrderFlow boxes)
-# ===========================================================================
 
 class LuapOrderFlowDetector:
     """Part 4: OrderFlows (OF).
@@ -1801,50 +1790,28 @@ class LuapSMCSuite:
                 result_by_leg[key] = level
         return sorted(result_by_leg.values(), key=lambda item: item.formation_index)
 
-    def _detect_bos_events(self) -> List[LuapSMCLevel]:
-        """Map external BOS/CHoCH events using Luap's wick-break rule."""
+    def _detect_bos_events(
+        self, idms: Optional[List[LuapSMCLevel]] = None,
+    ) -> List[LuapSMCLevel]:
+        """Map only external structure breaks licensed by an IDM mitigation."""
         if not self.flags["structure"] or len(self.df) < 2:
             return []
-        source_levels = BOSDetector(
+        if idms is None:
+            idms = self._detect_idm_levels()
+        return LuapStructureDetector(
             self.df,
+            idms=idms,
             swing_length=self.bos_swing_length,
             internal_length=self.bos_internal_length,
-            show_internal=False,
             swing_tol_atr=self.bos_swing_tol_atr,
-            break_on_wick=True,
-        ).detect_all()
-        mapped: List[LuapSMCLevel] = []
-        for source in source_levels:
-            if source.internal or source.kind.startswith("I-"):
-                continue
-            direction = (LuapDirection.BULLISH
-                         if source.direction == BOSDirection.BULLISH
-                         else LuapDirection.BEARISH)
-            level_type = LuapLevelType.CHOCH if source.is_choch else LuapLevelType.BOS
-            tag = "COCH" if source.is_choch else "BOS"
-            mapped.append(_make_level(
-                level_type,
-                direction,
-                source.price,
-                source.extreme_index,
-                self.df,
-                "standalone_bos",
-                "choch" if source.is_choch else "bos",
-                tag,
-                f"{tag}: {direction.value.upper()}",
-                indices=list(source.forming_candle_indices),
-                confirm_index=source.break_index,
-                end_index=source.break_index,
-                end_kind="active",
-                state="FRESH",
-            ))
-        return mapped
+        ).detect()
 
     def detect_all(self) -> List[LuapSMCLevel]:
         df = self.df
-        # Reuse the established standalone engines for exact IDM/BOS parity.
+        # The generic swing detector supplies candidates; Luap structure
+        # accepts them only after the current leg's IDM has been mitigated.
         idms = self._detect_idm_levels()
-        bos_events = self._detect_bos_events()
+        bos_events = self._detect_bos_events(idms=idms)
         orderflows: List[LuapSMCLevel] = []
         if self.flags["orderflow"]:
             orderflows = LuapOrderFlowDetector(df, bos_events=bos_events).detect()
