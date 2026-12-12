@@ -46,8 +46,8 @@ from config.settings import (
     LUAP_SMC_PART_ORDERFLOW, LUAP_SMC_PART_ORDERBLOCK,
     LUAP_SMC_PART_ENG_LQD, LUAP_SMC_PART_EXTREME_POI,
     LUAP_SMC_PART_MAJOR_MINOR, LUAP_SMC_PART_PROTECTED_WEAK,
-    LUAP_SMC_XAUUSD_H1_BOS_SWING_LENGTH, LUAP_SMC_XAUUSD_H1_IDM_SWING_LENGTH,
-    LUAP_SMC_XAUUSD_H4_BOS_SWING_LENGTH,
+    LUAP_SMC_ELAPSED_SWING_MINUTES, LUAP_SMC_SWING_MIN_BARS,
+    LUAP_SMC_TF_SWING_PRESETS,
     LIQ_ENABLED, LIQ_SWING_LENGTH, LIQ_EQ_TOL_ATR, LIQ_EQ_MAX_BARS,
     LIQ_MIN_TOUCHES, LIQ_MAX_PER_SIDE,
     CRT_ENABLED, CRT_MIN_RANGE_ATR, CRT_MIN_SWEEP_ATR, CRT_MIN_CLOSE_BACK_ATR,
@@ -429,20 +429,32 @@ def get_indicators(
     liq_on = LIQ_ENABLED and show_liq
     crt_on = CRT_ENABLED and show_crt
     luap_smc_on = LUAP_SMC_ENABLED and show_luap_smc
-    luap_gold_h1 = (
-        timeframe.upper() == "H1" and symbol.upper().startswith("XAUUSD")
-    )
-    luap_gold_h4 = (
-        timeframe.upper() == "H4" and symbol.upper().startswith("XAUUSD")
-    )
-    luap_bos_swing_length = (
-        LUAP_SMC_XAUUSD_H1_BOS_SWING_LENGTH if luap_gold_h1
-        else LUAP_SMC_XAUUSD_H4_BOS_SWING_LENGTH if luap_gold_h4
-        else BOS_SWING_LENGTH
-    )
-    luap_idm_swing_length = (
-        LUAP_SMC_XAUUSD_H1_IDM_SWING_LENGTH if luap_gold_h1 else IDM_SWING_LENGTH
-    )
+    # Unified Luap logic on every timeframe: one combined IDM source
+    # (reference-candle + BOS/pre-break union) under one sequential
+    # multi-verification gate. BOS swing uses the per-timeframe preset
+    # from the offline sweep (LUAP_SMC_TF_SWING_PRESETS in settings);
+    # unlisted timeframes fall back to elapsed-time scaling (~48h in
+    # bars, floored/capped by the fetched window).
+    _tf_minutes = {
+        "MN1": 43200, "MN": 43200, "W1": 10080, "D1": 1440,
+        "H4": 240, "H2": 120, "H1": 60, "M45": 45, "M30": 30,
+        "M15": 15, "M5": 5, "M3": 3, "M1": 1,
+    }
+    _tf_key = timeframe.upper()
+    _preset_swing = LUAP_SMC_TF_SWING_PRESETS.get(_tf_key)
+    if _preset_swing is not None:
+        luap_bos_swing_length = max(
+            3, min(int(_preset_swing), max(3, int(bars) // 4))
+        )
+    else:
+        _elapsed_swing = max(
+            1, round(LUAP_SMC_ELAPSED_SWING_MINUTES / _tf_minutes.get(_tf_key, 60))
+        )
+        luap_bos_swing_length = max(
+            LUAP_SMC_SWING_MIN_BARS,
+            min(_elapsed_swing, max(LUAP_SMC_SWING_MIN_BARS, int(bars) // 4)),
+        )
+    luap_idm_swing_length = 3
     if (not (TS_ENABLED and show_ts) and not crt_on and not sr_on
             and not qm_on and not legacy_on and not idm_on and not bos_on
             and not fvg_on and not ifvg_on and not ob_on and not tl_on and not liq_on
@@ -790,14 +802,14 @@ def get_indicators(
             part_major_minor=LUAP_SMC_PART_MAJOR_MINOR,
             part_protected_weak=LUAP_SMC_PART_PROTECTED_WEAK,
             idm_swing_length=luap_idm_swing_length,
-            # Keep Luap's tuned Gold H1 IDM family. On Gold H4, use only the
-            # reference-candle pullback pattern so lower inside pivots do not
-            # replace the candle-1 level shown in the user's setup.
+            # Unified logic on every timeframe: combined IDM union
+            # (reference-candle + BOS/pre-break families, deduped).
             idm_show_internal=False,
             idm_two_candle_rule=False,
-            idm_ref_candle_rule=luap_gold_h4,
-            idm_ref_candle_only=luap_gold_h4,
-            idm_pre_break_sweep=luap_gold_h1,
+            idm_ref_candle_rule=True,
+            idm_ref_candle_only=False,
+            idm_combined_union=True,
+            idm_pre_break_sweep=True,
             idm_ref_max_bars=IDM_REF_MAX_BARS,
             bos_swing_length=luap_bos_swing_length,
             bos_internal_length=BOS_INTERNAL_LENGTH,

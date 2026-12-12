@@ -780,7 +780,7 @@ class RefCandleIDMDetector:
                 leg_is_stale = (self.leg_extreme_only and k is not None
                                 and any(event.direction == BOSDirection.BULLISH
                                         and i < event.break_index < k
-                                        for event in leg_events))
+                                        for event in external_leg_events))
                 if (k is not None and not leg_is_stale
                         and dirs[k] == BOSDirection.BULLISH):
                     window = l[j:k + 1]
@@ -807,7 +807,7 @@ class RefCandleIDMDetector:
                 leg_is_stale = (self.leg_extreme_only and k is not None
                                 and any(event.direction == BOSDirection.BEARISH
                                         and i < event.break_index < k
-                                        for event in leg_events))
+                                        for event in external_leg_events))
                 if (k is not None and not leg_is_stale
                         and dirs[k] == BOSDirection.BEARISH):
                     window = h[j:k + 1]

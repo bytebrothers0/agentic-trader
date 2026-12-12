@@ -5,6 +5,7 @@ Other Luap SMC parts remain implemented in this module.
 
 from __future__ import annotations
 
+from bisect import bisect_left
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Dict, List, Optional, Tuple
@@ -102,6 +103,17 @@ def _is_inside_bar(df: pd.DataFrame, i: int) -> bool:
 
 def _round3(v: float) -> float:
     return round(float(v), 3)
+
+
+def _atr14(df: pd.DataFrame) -> list:
+    """Wilder ATR(14) as a list — mirrors BOSDetector._compute_atr."""
+    h = df["high"]
+    l = df["low"]
+    c = df["close"]
+    prev_c = c.shift(1)
+    tr = pd.concat([h - l, (h - prev_c).abs(), (l - prev_c).abs()],
+                   axis=1).max(axis=1)
+    return tr.ewm(alpha=1.0 / 14, min_periods=1, adjust=False).mean().tolist()
 
 
 def _mitigation_search_from(idm: "LuapSMCLevel") -> int:
@@ -421,6 +433,8 @@ class LuapStructureDetector:
         existing_extremes = {
             c.extreme_index for c in candidates if not c.internal
         }
+        existing_candidates = [c for c in candidates if not c.internal]
+        atr = _atr14(self.df)
         synthesized = []
         for idm in self.idms:
             if idm.level_type not in (LuapLevelType.IDM_LOW, LuapLevelType.IDM_HIGH):
@@ -455,14 +469,21 @@ class LuapStructureDetector:
                 direction = BOSDirection.BULLISH
             if (break_index is None
                     or extreme_index == idm.formation_index
-                    or extreme_index in existing_extremes):
+                    or extreme_index in existing_extremes
+                    or any(
+                        abs(extreme_index - c.extreme_index) <= self.swing_length
+                        and abs(price - c.price) <= 0.05 * atr[c.extreme_index]
+                        for c in existing_candidates
+                    )):
                 continue
-            synthesized.append(BOSLevel(
+            synth = BOSLevel(
                 direction, price, extreme_index, break_index,
                 self.df.index[break_index],
                 is_choch=False, internal=False, from_range=True,
                 forming_candle_indices=[extreme_index, break_index],
-            ))
+            )
+            synthesized.append(synth)
+            existing_candidates.append(synth)
             existing_extremes.add(extreme_index)
         if not synthesized:
             return candidates
@@ -490,17 +511,30 @@ class LuapStructureDetector:
         last_break_index = -1
         candidate_index = 0
 
-        def qualifying_idm(candidate, after_break):
+        def qualifying_idm(candidate, after_break, force_expected=None):
             if candidate.internal or candidate.kind.startswith("I-"):
                 return None
             event_direction = (LuapDirection.BULLISH
                                if candidate.direction == BOSDirection.BULLISH
                                else LuapDirection.BEARISH)
             # For CHoCH, the mitigated IDM belongs to the bias being reversed.
-            expected_idm_direction = (
-                LuapDirection.BEARISH if event_direction == LuapDirection.BULLISH
-                else LuapDirection.BULLISH
-            ) if candidate.is_choch else event_direction
+            # When the event continues the last EMITTED bias (it will emit
+            # as BOS), the authorizer is in the event direction even if the
+            # engine flagged it CHOCH via a gated intermediate candidate
+            # (e.g. M30 BOS 3822.94: engine flipped at gated CHOCH
+            # 3747@1866, but vs emitted BOS 3778 it is a BOS authorized by
+            # bullish IDM 3754.95 mit@1775, not bearish 3797.94 mit@1847).
+            if force_expected is not None:
+                expected_idm_direction = force_expected
+            elif levels and event_direction == levels[-1].direction:
+                expected_idm_direction = event_direction
+            elif candidate.is_choch:
+                expected_idm_direction = (
+                    LuapDirection.BEARISH if event_direction == LuapDirection.BULLISH
+                    else LuapDirection.BULLISH
+                )
+            else:
+                expected_idm_direction = event_direction
             break_index = candidate.break_index
 
             # <= break_index (not <): a pre-break IDM is anchored on this very
@@ -508,27 +542,35 @@ class LuapStructureDetector:
             # (e.g. H1 IDM 3754.952, mitigated 394, authorizing BOS 3823.158
             # at 459). The mitigation guard below rejects avail == break
             # when the mitigation is on/after the break bar.
+            # Eligibility is by MITIGATION segment (mitigation must fall
+            # after the previous break — enforced below), not by confirm
+            # bar: an IDM confirming just before the previous BOS but
+            # mitigating after it belongs to this segment (e.g. H2 IDM
+            # 4084.30 conf213 < BOS4146@214, mitigated@220, authorizes
+            # CHOCH 4026@224).
             leg_idms = [
                 idm for idm in self.idms
                 if idm.level_type in (LuapLevelType.IDM_LOW, LuapLevelType.IDM_HIGH)
                 and idm.direction == expected_idm_direction
-                and (idm.confirm_index if idm.confirm_index is not None
-                     else idm.formation_index) >= after_break
                 and (idm.confirm_index if idm.confirm_index is not None
                      else idm.formation_index) <= break_index
             ]
             if not leg_idms:
                 return None
 
-            # Check IDMs from most recent to oldest. A newer IDM that has not
-            # yet been mitigated cannot block an older, already-mitigated IDM
-            # from authorizing this break. Return the first IDM (newest first)
-            # whose mitigation occurs before the break.
+            # The FIRST mitigated IDM in the segment authorizes the break
+            # (sequential rule: once an IDM mitigates and confirms the
+            # swing, later IDMs in the range are locked out). Collect every
+            # qualifying (idm, mitigation) pair and return the earliest
+            # mitigation — e.g. H4 BOS 3869 is authorized by IDM 4082.907
+            # (mitigated 335, formed 28 Oct 20:00), not by the later
+            # IDM 4146.864 (mitigated 353).
             ordered = sorted(leg_idms, key=lambda item: (
                 item.confirm_index if item.confirm_index is not None
                 else item.formation_index,
                 item.formation_index,
-            ), reverse=True)
+            ))
+            best = None
             for idm in ordered:
                 # A candidate whose broken swing is this IDM itself is not a
                 # BOS/CHoCH: breaking that level merely mitigates the IDM,
@@ -563,11 +605,17 @@ class LuapStructureDetector:
                         mitigation_index = k
                         break
                 if (mitigation_index is not None
+                        and mitigation_index > after_break
                         and candidate.extreme_index <= mitigation_index
                         and not (available_index == break_index
                                  and mitigation_index == break_index)):
-                    return idm, mitigation_index, event_direction, expected_idm_direction
-            return None
+                    if (best is None
+                            or mitigation_index < best[1]
+                            or (mitigation_index == best[1]
+                                and idm.formation_index < best[0].formation_index)):
+                        best = (idm, mitigation_index, event_direction,
+                                expected_idm_direction)
+            return best
 
         # A plain pivot can break before the confirmed range extreme, producing
         # two BOS candidates for one leg. If the same IDM mitigation confirms a
@@ -576,6 +624,16 @@ class LuapStructureDetector:
         # was established before IDM mitigation (for example, the Oct 7 H4 low).
         while candidate_index < len(candidates):
             candidate = candidates[candidate_index]
+            # A synthesized/range swing must be confirmed (swing_length
+            # bars after its extreme) before its break can print — a
+            # break inside the confirmation window is not a BOS/CHOCH
+            # (e.g. H2 BOS 3801.49: extreme@461, break@473 < 461+24).
+            if (candidate.from_range
+                    and len(self.df) > 2 * self.swing_length
+                    and candidate.break_index
+                    < candidate.extreme_index + self.swing_length):
+                candidate_index += 1
+                continue
             qualified = qualifying_idm(candidate, last_break_index)
             if qualified is None:
                 candidate_index += 1
@@ -584,34 +642,133 @@ class LuapStructureDetector:
             selected_candidate = candidate
             selected_index = candidate_index
 
-            if not candidate.from_range:
-                for future_index in range(candidate_index + 1, len(candidates)):
-                    future = candidates[future_index]
-                    future_qualified = qualifying_idm(future, last_break_index)
-                    if future_qualified is None:
-                        continue
-                    future_idm, future_mitigation, future_direction, _ = future_qualified
-                    same_event = (
-                        future_direction == event_direction
-                        and future.is_choch == candidate.is_choch
-                        and future_idm.formation_index == idm.formation_index
+            # Range preference scan (any candidate): a later break of a
+            # deeper swing under the SAME authorizer mitigation is the
+            # segment breakout; the first interim pivot is skipped.
+            for future_index in range(candidate_index + 1, len(candidates)):
+                future = candidates[future_index]
+                future_qualified = qualifying_idm(future, last_break_index)
+                # Twins share the candidate's authorizer expectation: the
+                # engine flips its own bias on the first twin's break, so
+                # the deeper twin's is_choch flag (and thus its expected
+                # IDM direction) cannot be trusted. Forced-expected
+                # qualifying is used only to accept an immediate twin
+                # swap below, never for scan ordering.
+                _forced_twin = False
+                if future_qualified is None:
+                    future_qualified = qualifying_idm(
+                        future, last_break_index, expected_idm_direction,
                     )
-                    if not same_event:
-                        # A different qualified event comes first and keeps
-                        # the one-event-per-mitigation ordering intact.
-                        break
-                    if (future.from_range
-                            and future.extreme_index <= future_mitigation
-                            and future.break_index > mitigation_index):
-                        selected_candidate = future
-                        selected_index = future_index
-                        break
+                    _forced_twin = future_qualified is not None
+                if future_qualified is None:
+                    continue
+                future_idm, future_mitigation, future_direction, _ = future_qualified
+                # Engine is_choch flags differ between twin candidates
+                # (the engine flips bias on the first break), but CHOCH
+                # is recomputed against emitted bias at emit time, so
+                # flag equality must not block the range preference.
+                same_event = (
+                    future_direction == event_direction
+                    and future_idm.formation_index == idm.formation_index
+                )
+                if not same_event:
+                    if _forced_twin:
+                        continue
+                    # A different qualified event comes first and keeps
+                    # the one-event-per-mitigation ordering intact.
+                    break
+                # Prefer the deepest range swing broken under the same
+                # mitigation (bearish: lower price; bullish: higher):
+                # e.g. M30 CHOCH 4054.11 (interim higher low@860) vs
+                # range low 4026.71@842 under IDM 4084.30 mit@926;
+                # M30 BOS 3978.05 synth vs range swing 3975.42@386.
+                _deeper = (
+                    (event_direction == LuapDirection.BEARISH
+                     and future.price < candidate.price)
+                    or (event_direction == LuapDirection.BULLISH
+                        and future.price > candidate.price)
+                )
+                # For from_range candidates only immediate twins may swap:
+                # same mitigation bar and a break within swing/5 bars
+                # (e.g. M30 4054.11@934 -> 4026.71@939, gap 5), or the
+                # future swing is the older range extreme under the same
+                # mitigation (e.g. M30 interim 3646.80@1392 break@1510 ->
+                # range high 3689.47@1349 break@1540, both under IDM
+                # 3530.37 mit@1449). Distant deeper futures from later
+                # segments must not be pulled into this mitigation
+                # (e.g. M30 4039@741 -> 4082@770, W1 4402 twin swaps).
+                _twin_ok = (
+                    (not candidate.from_range and not _forced_twin)
+                    or ((future.break_index - candidate.break_index
+                         <= max(1, self.swing_length // 5)
+                         or future.extreme_index < candidate.extreme_index)
+                        and future_mitigation == mitigation_index)
+                )
+                if (_deeper and _twin_ok
+                        and future.extreme_index <= future_mitigation
+                        and future.break_index > mitigation_index):
+                    selected_candidate = future
+                    selected_index = future_index
+                    break
 
             candidate = selected_candidate
             break_index = candidate.break_index
 
-            tag = "COCH" if candidate.is_choch else "BOS"
-            level_type = LuapLevelType.CHOCH if candidate.is_choch else LuapLevelType.BOS
+            # Interim-pivot suppression: if a later break breaks a swing
+            # that existed before an earlier mitigation, while this
+            # candidate's swing formed after that mitigation, this pivot
+            # is not the segment breakout — the earlier mitigation already
+            # confirmed the range swing (e.g. H1 BOS 3677 pivot@310 formed
+            # after IDM 3615 mitigated 288; BOS 3704 breaks swing@275 <=
+            # 288). Skip this candidate without consuming the segment.
+            _interim = False
+            for _fi in range(selected_index + 1, len(candidates)):
+                _future = candidates[_fi]
+                if _future.break_index <= break_index:
+                    continue
+                _fq = qualifying_idm(_future, last_break_index)
+                if _fq is None:
+                    continue
+                _fmit = _fq[1]
+                if (_fmit < mitigation_index
+                        and _future.extreme_index <= _fmit
+                        and candidate.extreme_index > _fmit):
+                    _interim = True
+                    break
+            if _interim:
+                candidate_index = selected_index + 1
+                continue
+
+            # Dealing-range re-formation: the broken swing must form after
+            # the previous emitted event's swing. A leftover extreme from
+            # an older range is not the new segment's breakout (e.g. M30
+            # BOS 3869.93 swing@626 and synth 3890.95@695 after CHOCH
+            # 4026.71 swing@842 — the segment after CHOCH 4026 breaks
+            # BOS 3832.24 swing@1102 instead; same on H2, swing@140 after
+            # CHOCH 4026 swing@197). Skip without consuming the segment.
+            if levels and candidate.extreme_index <= levels[-1].formation_index:
+                candidate_index = selected_index + 1
+                continue
+
+            # Safety net: never print two events for the same swing on the
+            # same bar (engine candidate + synthesized twin).
+            if levels and levels[-1].confirm_index == break_index:
+                _atr = _atr14(self.df)
+                if abs(candidate.price - levels[-1].price) <= 0.05 * _atr[candidate.extreme_index]:
+                    candidate_index = selected_index + 1
+                    continue
+
+            # CHOCH is defined against the last EMITTED bias, not the
+            # engine candidate's internal bias (which flips on gated-out
+            # candidates — e.g. W1 BOS 4274@262 follows emitted BOS
+            # 2790 bullish, so it is a CHOCH even though the engine
+            # already flipped bias on the gated 4402 candidate).
+            _is_choch = (
+                levels[-1].direction != event_direction
+                if levels else candidate.is_choch
+            )
+            tag = "COCH" if _is_choch else "BOS"
+            level_type = LuapLevelType.CHOCH if _is_choch else LuapLevelType.BOS
             levels.append(_make_level(
                 level_type,
                 event_direction,
@@ -619,7 +776,7 @@ class LuapStructureDetector:
                 candidate.extreme_index,
                 self.df,
                 "luap_part_2",
-                "choch" if candidate.is_choch else "bos",
+                "choch" if _is_choch else "bos",
                 tag,
                 f"{tag}: {event_direction.value.upper()} after IDM mitigation",
                 indices=[*candidate.forming_candle_indices, mitigation_index],
@@ -1681,6 +1838,7 @@ class LuapSMCSuite:
         idm_two_candle_rule: bool = True,
         idm_ref_candle_rule: bool = True,
         idm_ref_candle_only: bool = False,
+        idm_combined_union: bool = False,
         idm_pre_break_sweep: bool = False,
         idm_ref_max_bars: int = 500,
         bos_swing_length: int = 25,
@@ -1695,6 +1853,7 @@ class LuapSMCSuite:
         self.idm_two_candle_rule = bool(idm_two_candle_rule)
         self.idm_ref_candle_rule = bool(idm_ref_candle_rule)
         self.idm_ref_candle_only = bool(idm_ref_candle_only)
+        self.idm_combined_union = bool(idm_combined_union)
         self.idm_pre_break_sweep = bool(idm_pre_break_sweep)
         self.idm_ref_max_bars = max(1, int(idm_ref_max_bars))
         self.bos_swing_length = max(1, int(bos_swing_length))
@@ -1712,46 +1871,7 @@ class LuapSMCSuite:
             "protected_weak": part_protected_weak,
         }
 
-    def _detect_idm_levels(self) -> List[LuapSMCLevel]:
-        """Map the standalone IDM detector's full lifecycle into Luap levels."""
-        if not self.flags["idm"] or len(self.df) < 3:
-            return []
-        # H4 candle-1 patterns can be formed early in a long leg and only
-        # become recognizable after both sides of the reference range trade.
-        # Don't let the standalone detector's small display-history cap discard
-        # those valid patterns before Luap applies its bias/leg selection.
-        idm_capacity = (max(self.max_per_side, len(self.df))
-                        if self.idm_ref_candle_only else self.max_per_side)
-        if self.idm_ref_candle_only:
-            # Run the candle-1 family directly. The merged IDMDetector dedupes
-            # by (type, formation bar) against its BOS family before Luap can
-            # filter to reference candles, which can erase valid H4 levels.
-            source_levels = RefCandleIDMDetector(
-                self.df,
-                max_per_side=idm_capacity,
-                max_bars=self.idm_ref_max_bars,
-                bos_swing_length=self.bos_swing_length,
-                bos_internal_length=self.bos_internal_length,
-                show_internal=self.idm_show_internal,
-                swing_tol_atr=self.bos_swing_tol_atr,
-                bos_break_on_wick=True,
-                leg_extreme_only=True,
-            ).detect_all()
-        else:
-            source_levels = IDMDetector(
-                self.df,
-                swing_length=self.idm_swing_length,
-                bos_swing_length=self.bos_swing_length,
-                bos_internal_length=self.bos_internal_length,
-                show_internal=self.idm_show_internal,
-                swing_tol_atr=self.bos_swing_tol_atr,
-                max_per_side=idm_capacity,
-                two_candle_rule=(self.idm_two_candle_rule and self.flags["pullback"]),
-                ref_candle_rule=self.idm_ref_candle_rule,
-                ref_candle_max_bars=self.idm_ref_max_bars,
-                pre_break_sweep=self.idm_pre_break_sweep,
-                bos_break_on_wick=True,
-            ).detect_all()
+    def _map_idm_sources(self, source_levels) -> List[LuapSMCLevel]:
         mapped: List[LuapSMCLevel] = []
         for source in source_levels:
             direction = (LuapDirection.BULLISH
@@ -1791,6 +1911,112 @@ class LuapSMCSuite:
                 label=f"{level_type.value.upper()} ({direction.value.upper()}{suffix})",
                 desc=f"IDM: {level_type.value.upper()} {direction.value.upper()} after {origin}",
             ))
+        return mapped
+
+    def _detect_idm_levels(self) -> List[LuapSMCLevel]:
+        """Map the standalone IDM detector's full lifecycle into Luap levels."""
+        if not self.flags["idm"] or len(self.df) < 3:
+            return []
+        if self.idm_combined_union:
+            # Unified logic (all timeframes): union of the reference-candle
+            # family (leg-extreme gated + per-leg selection, as tuned on H4)
+            # and the BOS-family with pre-break sweep (as tuned on H1).
+            # Ref levels win duplicates; shifting filter applies to the union.
+            ref_sources = RefCandleIDMDetector(
+                self.df,
+                max_per_side=max(self.max_per_side, len(self.df)),
+                max_bars=self.idm_ref_max_bars,
+                bos_swing_length=self.bos_swing_length,
+                bos_internal_length=self.bos_internal_length,
+                show_internal=self.idm_show_internal,
+                swing_tol_atr=self.bos_swing_tol_atr,
+                bos_break_on_wick=True,
+                leg_extreme_only=True,
+            ).detect_all()
+            mapped_ref = self._map_idm_sources(ref_sources)
+            external_events = BOSDetector(
+                self.df, swing_length=self.bos_swing_length,
+                internal_length=self.bos_internal_length, show_internal=False,
+                swing_tol_atr=self.bos_swing_tol_atr, break_on_wick=True,
+            ).detect_all()
+            structure_events = BOSDetector(
+                self.df, swing_length=self.bos_swing_length,
+                internal_length=self.bos_internal_length, show_internal=True,
+                swing_tol_atr=self.bos_swing_tol_atr, break_on_wick=True,
+            ).detect_all()
+            # Validity before latest-per-leg selection: an IDM whose
+            # Mother high never completed must not displace a valid
+            # alternate (M15 3726.36 invalid vs 3720.41 valid).
+            _h = self.df["high"].values
+            _l = self.df["low"].values
+            mapped_ref = [
+                x for x in mapped_ref
+                if self._mother_high_completed(x, _h, _l)
+            ]
+            mapped_ref = self._select_latest_h4_idm_per_bias(
+                mapped_ref, external_events, structure_events
+            )
+            bos_sources = IDMDetector(
+                self.df,
+                swing_length=self.idm_swing_length,
+                bos_swing_length=self.bos_swing_length,
+                bos_internal_length=self.bos_internal_length,
+                show_internal=self.idm_show_internal,
+                swing_tol_atr=self.bos_swing_tol_atr,
+                max_per_side=self.max_per_side,
+                two_candle_rule=False,
+                ref_candle_rule=False,
+                ref_candle_max_bars=self.idm_ref_max_bars,
+                pre_break_sweep=True,
+                bos_break_on_wick=True,
+            ).detect_all()
+            mapped_bos = self._map_idm_sources(bos_sources)
+            seen = set()
+            union: List[LuapSMCLevel] = []
+            for lv in [*mapped_ref, *mapped_bos]:
+                key = (lv.level_type.value, lv.direction.value,
+                       round(float(lv.price), 3), lv.formation_index)
+                if key not in seen:
+                    seen.add(key)
+                    union.append(lv)
+            return self._drop_shifted_idms(self._drop_locked_idms(union))
+        # H4 candle-1 patterns can be formed early in a long leg and only
+        # become recognizable after both sides of the reference range trade.
+        # Don't let the standalone detector's small display-history cap discard
+        # those valid patterns before Luap applies its bias/leg selection.
+        idm_capacity = (max(self.max_per_side, len(self.df))
+                        if self.idm_ref_candle_only else self.max_per_side)
+        if self.idm_ref_candle_only:
+            # Run the candle-1 family directly. The merged IDMDetector dedupes
+            # by (type, formation bar) against its BOS family before Luap can
+            # filter to reference candles, which can erase valid H4 levels.
+            source_levels = RefCandleIDMDetector(
+                self.df,
+                max_per_side=idm_capacity,
+                max_bars=self.idm_ref_max_bars,
+                bos_swing_length=self.bos_swing_length,
+                bos_internal_length=self.bos_internal_length,
+                show_internal=self.idm_show_internal,
+                swing_tol_atr=self.bos_swing_tol_atr,
+                bos_break_on_wick=True,
+                leg_extreme_only=True,
+            ).detect_all()
+        else:
+            source_levels = IDMDetector(
+                self.df,
+                swing_length=self.idm_swing_length,
+                bos_swing_length=self.bos_swing_length,
+                bos_internal_length=self.bos_internal_length,
+                show_internal=self.idm_show_internal,
+                swing_tol_atr=self.bos_swing_tol_atr,
+                max_per_side=idm_capacity,
+                two_candle_rule=(self.idm_two_candle_rule and self.flags["pullback"]),
+                ref_candle_rule=self.idm_ref_candle_rule,
+                ref_candle_max_bars=self.idm_ref_max_bars,
+                pre_break_sweep=self.idm_pre_break_sweep,
+                bos_break_on_wick=True,
+            ).detect_all()
+        mapped = self._map_idm_sources(source_levels)
         if self.idm_ref_candle_only:
             external_events = BOSDetector(
                 self.df, swing_length=self.bos_swing_length,
@@ -1802,10 +2028,16 @@ class LuapSMCSuite:
                 internal_length=self.bos_internal_length, show_internal=True,
                 swing_tol_atr=self.bos_swing_tol_atr, break_on_wick=True,
             ).detect_all()
+            _h = self.df["high"].values
+            _l = self.df["low"].values
+            mapped = [
+                x for x in mapped
+                if self._mother_high_completed(x, _h, _l)
+            ]
             mapped = self._select_latest_h4_idm_per_bias(
                 mapped, external_events, structure_events
             )
-        return self._drop_shifted_idms(mapped)
+        return self._drop_shifted_idms(self._drop_locked_idms(mapped))
 
     def _drop_shifted_idms(
         self, idms: List[LuapSMCLevel]
@@ -1842,15 +2074,272 @@ class LuapSMCSuite:
         located_idms = [(idm, *located(idm)) for idm in idms]
         kept: List[LuapSMCLevel] = []
         for idm, _avail, mitigation in located_idms:
+            # A newer IDM supersedes only from a LATER pullback: it must
+            # form at/after the older IDM's confirmation (its pullback
+            # completed). A later swing inside the same pullback (e.g.
+            # M30 4101.23 form@900 inside 4084.30's pullback conf@901)
+            # does not shift out the deeper pullback extreme.
             shifted = any(
                 other is not idm
                 and other.direction == idm.direction
                 and other.formation_index > idm.formation_index
+                and other.formation_index > _avail
                 and (mitigation is None or other_avail < mitigation)
                 for other, other_avail, _other_mit in located_idms
             )
             if not shifted:
                 kept.append(idm)
+        return kept
+
+    def _mother_high_completed(self, idm, high, low) -> bool:
+        """Bullish pullback completion vs Mother (Part 1): the Mother
+        high (highest-high bar in the prior 20 bars) must itself break
+        before the IDM mitigates. E.g. M15 IDM_LOW 3726.36 form@250:
+        Mother@239 H3766.40 breaks@319 > mit@260, so invalid — while
+        IDM_LOW 3720.41 form@206 (Mother@205 comp@209 <= mit@261) is
+        valid and must not be displaced by 3726 in per-leg selection.
+        Applied before selection as well as in the lock filter."""
+        if idm.direction != LuapDirection.BULLISH:
+            return True
+        if idm.rule not in ("bos", "ref_candle", "pre_break_sweep",
+                            "two_candle"):
+            return True
+        f = idm.formation_index
+        lo = max(0, f - 20)
+        if f - lo < 1:
+            return True
+        mother = lo + int(high[lo:f].argmax())
+        mit = None
+        for k in range(_mitigation_search_from(idm), len(high)):
+            if low[k] < idm.price:
+                mit = k
+                break
+        if mit is None:
+            return True
+        comp = next(
+            (k for k in range(mother + 1, len(high))
+             if high[k] > high[mother]),
+            None,
+        )
+        return comp is not None and comp <= mit
+
+    def _drop_locked_idms(
+        self, idms: List[LuapSMCLevel]
+    ) -> List[LuapSMCLevel]:
+        """Dealing-range lock, sequential by mitigation segment.
+
+        Segments are bounded by emitted BOS/CHOCH breakout bars. An IDM
+        belongs to the segment its MITIGATION falls in (mitigations, not
+        formations, confirm swings): e.g. H1 IDM 3615.898 formed 268
+        (27 Nov 15:00) but mitigates 288, so it prints from 268 and
+        authorizes BOS 3704 in the COCH 3689 -> BOS 3704 segment. The
+        lock is authorizer-anchored: in each segment, IDMs formed at or
+        after the AUTHORIZER's mitigation (and not the authorizer
+        itself) are dropped until the segment-ending breakout. The
+        pass iterates (lock -> events -> new segment bars) until the
+        event bars are stable, because suppressing an interim BOS
+        (H1 BOS 3677, whose pivot formed after IDM 3615 mitigated)
+        merges segments and re-anchors the lock on the range BOS
+        (BOS 3704, gated by IDM 3615's mitigation 288 — which then
+        locks out IDM 3645.125 formed 307). Raw engine breaks are NOT
+        segment bounds: the BOS ending a range is often emitted only
+        via the mitigated IDM itself (H4 BOS 3502 via IDM 3595.287).
+        """
+        if len(idms) < 2 or not self.flags["structure"]:
+            return idms
+        high = self.df["high"].values
+        low = self.df["low"].values
+
+        # External break bars bound the Mother search window: a Mother from
+        # the previous leg (before the last in-window break) must not absorb
+        # pullback extremes belonging to the current leg (e.g. M30 IDM_HIGH
+        # 3797.94 form@1789: prior-30 lowest low is 3748.58@1759, before
+        # BOS 3778@1764; the current leg's Mother is 3752.90@1783).
+        _external_breaks = sorted(
+            e.break_index for e in BOSDetector(
+                self.df, swing_length=self.bos_swing_length,
+                internal_length=self.bos_internal_length,
+                show_internal=False, swing_tol_atr=self.bos_swing_tol_atr,
+                break_on_wick=True,
+            ).detect_all()
+        )
+
+        def _bf_pullback_started(idm) -> bool:
+            """Part-1 RULE-05 start check for BOS-family bullish IDMs:
+            a bullish pullback only starts when price breaks the Mother
+            candle's low. Mother = highest-high bar in the 30 bars
+            before formation; if no bar after it up to formation trades
+            below Mother.low, the pullback never started and the IDM is
+            invalid (e.g. IDM_LOW 3637.553 on H4/H2 — Mother@455/412
+            low 3630.381 never broken by bars 456-458/413-418)."""
+            if idm.rule != "bos":
+                return True
+            f = idm.formation_index
+            lo = max(0, f - 30)
+            _last_break = max(
+                (b for b in _external_breaks if b < f), default=None,
+            )
+            if _last_break is not None:
+                lo = max(lo, _last_break + 1)
+            if f - lo < 2:
+                return True
+            if idm.direction == LuapDirection.BULLISH:
+                mother = lo + int(high[lo:f].argmax())
+                if not any(low[k] < low[mother]
+                           for k in range(mother + 1, f + 1)):
+                    return False
+                # IDM price must be the pullback's deepest low (Part 1
+                # swing-point anchor), not a later higher swing low —
+                # e.g. H2 IDM_LOW 4100.36: deepest low is 4084.30@207.
+                return abs(float(low[mother:f + 1].min())
+                           - float(idm.price)) < 0.01
+            mother = lo + int(low[lo:f].argmin())
+            if not any(high[k] > high[mother]
+                       for k in range(mother + 1, f + 1)):
+                return False
+            # Bearish mirror: IDM price must be the pullback's highest
+            # high, not a later lower swing high — e.g. M30 IDM_HIGH
+            # 3687.25: pullback high is 3693.78@62.
+            return abs(float(high[mother:f + 1].max())
+                       - float(idm.price)) < 0.01
+
+        idms = [x for x in idms if _bf_pullback_started(x)]
+
+        idms = [x for x in idms if self._mother_high_completed(x, high, low)]
+
+        if len(idms) < 2:
+            return idms
+
+        def mitigation_of(idm):
+            for k in range(_mitigation_search_from(idm), len(high)):
+                if idm.direction == LuapDirection.BULLISH and low[k] < idm.price:
+                    return k
+                if idm.direction == LuapDirection.BEARISH and high[k] > idm.price:
+                    return k
+            return None
+
+        mitigations = {id(idm): mitigation_of(idm) for idm in idms}
+
+        def event_bars(levels):
+            evs = self._detect_bos_events(idms=levels)
+            return sorted(
+                (e.confirm_index if e.confirm_index is not None
+                 else e.break_index)
+                for e in evs
+            )
+
+        def _events_with_bars(levels):
+            evs = self._detect_bos_events(idms=levels)
+            evs = sorted(
+                evs,
+                key=lambda e: (e.confirm_index if e.confirm_index is not None
+                               else e.break_index),
+            )
+            bars = [
+                (e.confirm_index if e.confirm_index is not None
+                 else e.break_index)
+                for e in evs
+            ]
+            seg_lock: Dict[int, Tuple[int, LuapDirection]] = {}
+            for idx, e in enumerate(evs):
+                if e.forming_candle_indices and len(e.forming_candle_indices) >= 3:
+                    if e.level_type == LuapLevelType.CHOCH:
+                        expected = (
+                            LuapDirection.BEARISH
+                            if e.direction == LuapDirection.BULLISH
+                            else LuapDirection.BULLISH
+                        )
+                    else:
+                        expected = e.direction
+                    seg_lock[idx] = (e.forming_candle_indices[-1], expected)
+            return bars, seg_lock
+
+        bars, seg_lock = _events_with_bars(idms)
+        kept = list(idms)
+        for _ in range(3):
+            # Open segment (no breakout yet): the first-formed IDM whose
+            # mitigation falls in the open segment (already pullback-start
+            # validated above) prints and locks later formations whose
+            # mitigation differs, until a breakout — e.g. H1 IDM_LOW
+            # 3717.576 form@454 (09 Dec 19:00, mit@475) locks out IDM
+            # 3767.17 form@471 mit@472. On H4 the trigger is 3717.576
+            # form@487 mit@493 (3637.553 already filtered above).
+            last_bar = bars[-1] if bars else -1
+            open_candidates = [
+                idm for idm in idms
+                if mitigations[id(idm)] is not None
+                and mitigations[id(idm)] > last_bar
+            ]
+            open_trigger = None
+            if open_candidates:
+                open_trigger = min(
+                    open_candidates, key=lambda x: x.formation_index
+                )
+            open_trigger_form = (
+                open_trigger.formation_index if open_trigger else None
+            )
+            open_trigger_mit = (
+                mitigations[id(open_trigger)] if open_trigger else None
+            )
+            open_first = None
+            if open_trigger is None:
+                for idm in idms:
+                    mit = mitigations[id(idm)]
+                    if mit is None:
+                        continue
+                    if bisect_left(bars, mit) >= len(bars):
+                        if open_first is None or mit < open_first:
+                            open_first = mit
+            new_kept: List[LuapSMCLevel] = []
+            for idm in sorted(idms, key=lambda x: x.formation_index):
+                mit = mitigations[id(idm)]
+                if mit is not None:
+                    # Formed on the segment's own breakout bar, in the
+                    # authorizer's direction, at/after its mitigation:
+                    # locked out (e.g. D1 IDM_HIGH 4355.43 form@23 ==
+                    # BOS 4282 break bar, authorizer 4472 mit@14).
+                    fseg = bisect_left(bars, idm.formation_index)
+                    if fseg < len(bars) and idm.formation_index == bars[fseg]:
+                        fl = seg_lock.get(fseg)
+                        if (fl is not None
+                                and idm.direction == fl[1]
+                                and idm.formation_index >= fl[0]
+                                and mit != fl[0]):
+                            continue
+                    seg = bisect_left(bars, mit)
+                    if seg < len(bars):
+                        _fl = seg_lock.get(seg)
+                        lock_mit = _fl[0] if _fl else None
+                        if (lock_mit is not None
+                                and idm.formation_index >= lock_mit
+                                and mit != lock_mit):
+                            continue
+                    elif open_trigger_form is not None:
+                        if (idm.formation_index > open_trigger_form
+                                and mit != open_trigger_mit):
+                            continue
+                    elif (open_first is not None
+                            and idm.formation_index >= open_first
+                            and mit != open_first):
+                        continue
+                else:
+                    seg = bisect_left(bars, idm.formation_index)
+                    if seg >= len(bars) and open_trigger_form is not None:
+                        if idm.formation_index > open_trigger_form:
+                            continue
+                    else:
+                        _fl = seg_lock.get(seg) if seg < len(bars) else None
+                        lock_mit = (_fl[0] if _fl else None) \
+                            if seg < len(bars) else open_first
+                        if (lock_mit is not None
+                                and idm.formation_index >= lock_mit):
+                            continue
+                new_kept.append(idm)
+            kept = new_kept
+            new_bars, new_seg_lock = _events_with_bars(kept)
+            if new_bars == bars:
+                break
+            bars, seg_lock = new_bars, new_seg_lock
         return kept
 
     @staticmethod
@@ -1919,9 +2408,9 @@ class LuapSMCSuite:
         selected: List[LuapSMCLevel] = []
         for candidates in by_leg.values():
             candidates.sort(key=lambda level: (
+                level.formation_index,
                 level.confirm_index if level.confirm_index is not None
                 else level.formation_index,
-                level.formation_index,
             ))
             current = None
             for candidate in candidates:
@@ -1937,7 +2426,33 @@ class LuapSMCSuite:
                     # A candidate confirmed on the same bar as the prior IDM's
                     # mitigation can replace it before the sweep is evaluated.
                     if resolved_at < candidate_at:
-                        break
+                        # A later candidate that itself resolves (swept/
+                        # broken) starts a fresh pullback in the same leg:
+                        # keep the resolved IDM and continue with the new
+                        # candidate instead of locking the whole leg out
+                        # (e.g. M30 IDM 4026.11 resolved@379, then 4004.22
+                        # resolves@409 authorizing BOS 3975; M30 4122.25
+                        # resolved@780, then 4084.30 resolves@926).
+                        # A candidate that never resolves stays locked out.
+                        if candidate.end_index is None:
+                            break
+                        selected.append(current)
+                        current = None
+                # Within the same pullback (candidate formed before the
+                # current IDM confirms), keep the deeper extreme — a
+                # later higher low / lower high inside the same pullback
+                # does not replace it (e.g. M30 4112.81@893 and 4100.36@897
+                # inside 4084.30's pullback window form@876 conf@900).
+                if current is not None:
+                    _cur_at = (current.confirm_index
+                               if current.confirm_index is not None
+                               else current.formation_index)
+                    if candidate.formation_index <= _cur_at and (
+                            (candidate.level_type == LuapLevelType.IDM_LOW
+                             and candidate.price >= current.price)
+                            or (candidate.level_type == LuapLevelType.IDM_HIGH
+                                and candidate.price <= current.price)):
+                        continue
                 current = candidate
             if current is not None:
                 selected.append(current)
@@ -2105,6 +2620,104 @@ class LuapSMCSuite:
         )
         tiered_idms = self._drop_duplicate_overlap_idms(tiered_idms, bos_events)
 
+        # Unified pass gate, final check: every emitted BOS/CHOCH must be
+        # tied to a mitigation of an IDM that survived the dealing-range
+        # lock and is present in the final IDM set. An event whose
+        # authorizing IDM was filtered out downstream is dropped here
+        # rather than printed untied.
+        _h = df["high"].values
+        _l = df["low"].values
+        _mit_cache: Dict[int, Optional[int]] = {}
+
+        def _mitigation_of(lv) -> Optional[int]:
+            key = id(lv)
+            if key not in _mit_cache:
+                found = None
+                for k in range(_mitigation_search_from(lv), len(_h)):
+                    if lv.direction == LuapDirection.BULLISH and _l[k] < lv.price:
+                        found = k
+                        break
+                    if lv.direction == LuapDirection.BEARISH and _h[k] > lv.price:
+                        found = k
+                        break
+                _mit_cache[key] = found
+            return _mit_cache[key]
+
+        def _authorizes(idm, event) -> bool:
+            # Mitigation-bar match only (mirrors _drop_duplicate_overlap_idms):
+            # a CHOCH's authorizing IDM can be opposite-direction (bullish
+            # COCH 3689 via bearish IDM 3540 mitigated 228), so direction
+            # equality must not be required here.
+            if not event.forming_candle_indices or len(event.forming_candle_indices) < 3:
+                return False
+            return _mitigation_of(idm) == event.forming_candle_indices[-1]
+
+        authorizer_ids = {
+            id(idm) for idm in tiered_idms
+            if any(_authorizes(idm, ev) for ev in bos_events)
+        }
+        bos_events = [
+            ev for ev in bos_events
+            if any(_authorizes(idm, ev) for idm in tiered_idms)
+        ]
+
+        # Sequential dealing-range verification: segments are bounded by
+        # emitted BOS/CHOCH breakouts. Step 1 get the dealing range,
+        # step 2 wait for an IDM inside it to mitigate (that mitigation
+        # confirms the opposite swing), step 3 wait for the BOS/CHOCH
+        # breakout from that swing. In a resolved segment only the IDM
+        # that completed the whole chain (the authorizer) is valid;
+        # every other IDM in that segment is invalid scatter and is not
+        # printed. IDMs in the still-open final segment — formed after
+        # the last breakout, or mitigated after it and awaiting their
+        # breakout — are pending verification and stay.
+        if bos_events:
+            last_bar = max(
+                (ev.confirm_index if ev.confirm_index is not None
+                 else ev.formation_index)
+                for ev in bos_events
+            )
+
+            def _pending(idm) -> bool:
+                if idm.formation_index > last_bar:
+                    return True
+                mit = _mitigation_of(idm)
+                return mit is not None and mit > last_bar
+
+            # A pending BOS-family IDM that authorized nothing is not
+            # printed: without a completed breakout it has no verified
+            # Part-1 pullback behind it (e.g. H4 IDM_LOW 3637.553 — its
+            # pullback never broke the mother low 3630.381@455, so the
+            # pullback never started per RULE-05). Ref-candle pending
+            # IDMs carry a verified pullback and stay.
+            tiered_idms = [
+                idm for idm in tiered_idms
+                if id(idm) in authorizer_ids
+                or (_pending(idm)
+                    and not (self.idm_combined_union
+                             and idm.rule != "ref_candle"
+                             and idm.direction == LuapDirection.BEARISH))
+            ]
+            # Open segment: only the first-mitigated pending IDM prints;
+            # later pending formations are locked out until a breakout
+            # (e.g. M15 3653.59 mit@728 behind 3717.58 mit@691).
+            _pend = [
+                idm for idm in tiered_idms if id(idm) not in authorizer_ids
+            ]
+            if len(_pend) > 1:
+                _first = min(
+                    _pend,
+                    key=lambda x: (
+                        _mitigation_of(x) is None,
+                        _mitigation_of(x) or 0,
+                        x.formation_index,
+                    ),
+                )
+                tiered_idms = [
+                    idm for idm in tiered_idms
+                    if id(idm) in authorizer_ids or id(idm) == id(_first)
+                ]
+
         # Only these Luap annotations are returned: IDM, external BOS/CHoCH,
         # and OrderFlow/OrderBlock POIs. No range or swing labels.
         allowed_types = {
@@ -2118,7 +2731,13 @@ class LuapSMCSuite:
             and not (
                 lv.level_type in (LuapLevelType.IDM_LOW, LuapLevelType.IDM_HIGH)
                 and lv.end_kind == "broken"
+                and id(lv) not in authorizer_ids
                 and not self.idm_ref_candle_only
+                and not (self.idm_combined_union and lv.rule == "ref_candle")
+                # A still-pending IDM in the open segment prints even when
+                # its surviving copy is BOS-family (e.g. M30 IDM_LOW
+                # 3717.58 form@1902 09 Dec 19:00 after BOS 3822.94).
+                and not (bos_events and _pending(lv))
             )
         ]
 

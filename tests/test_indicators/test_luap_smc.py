@@ -933,6 +933,57 @@ def test_idm_duplicating_bos_level_is_dropped():
     assert suite._drop_duplicate_overlap_idms([authorizing], [bos2]) == [authorizing]
 
 
+def test_combined_union_merges_ref_and_bos_idm_families_without_duplicates():
+    """Unified mode: ref-candle + BOS/pre-break IDMs in one list, deduped."""
+    rows = [
+        _r(99, 99.5, 97.5, 98), _r(98, 98.5, 96, 96.5),
+        _r(96.5, 97, 94, 96), _r(96, 99.5, 95.5, 99),
+        _r(99, 102, 98.5, 101.5), _r(101.5, 104, 101, 103.5),
+        _r(103.5, 106, 103, 105.6), _r(105.6, 105.8, 103.4, 104),
+        _r(104, 104.5, 101.5, 102), _r(102, 104.5, 101.9, 104.2),
+        _r(104.2, 107.5, 103.9, 107), _r(107, 108, 106.5, 107.5),
+        _r(107.5, 107.8, 105, 105.5), _r(105.5, 106, 103, 103.5),
+        _r(103.5, 106, 103, 105.5), _r(105.5, 109.5, 105, 109),
+        _r(109, 110, 108.5, 109.5), _r(109.5, 110, 107, 107.5),
+        _r(107.5, 108, 102, 102.5),
+    ]
+    suite = LuapSMCSuite(
+        _df(rows), idm_swing_length=3, bos_swing_length=2,
+        bos_internal_length=2, bos_swing_tol_atr=0,
+        idm_show_internal=False, idm_combined_union=True,
+    )
+    levels = suite._detect_idm_levels()
+    assert levels
+    keys = [(lv.level_type.value, lv.direction.value, round(lv.price, 3),
+             lv.formation_index) for lv in levels]
+    assert len(keys) == len(set(keys))
+
+
+def test_locked_idm_after_mitigation_is_dropped_until_bos():
+    """Dealing-range lock: after an IDM mitigates, a later-formed IDM is
+    dropped (no BOS break in between to unlock it); an IDM formed before
+    the locking mitigation is kept.
+    """
+    rows = [_r(110, 115, 101, 110) for _ in range(30)]
+    rows[10] = _r(110, 115, 90, 110)   # mitigates prices 100 and 95
+    rows[25] = _r(110, 115, 90, 110)
+    suite = LuapSMCSuite(_df(rows))
+    first = LuapSMCLevel(
+        LuapLevelType.IDM_LOW, LuapDirection.BULLISH, 100, 2, 2,
+        confirm_index=8,
+    )
+    before_lock = LuapSMCLevel(
+        LuapLevelType.IDM_LOW, LuapDirection.BULLISH, 95, 5, 5,
+        confirm_index=6,
+    )
+    after_lock = LuapSMCLevel(
+        LuapLevelType.IDM_LOW, LuapDirection.BULLISH, 105, 15, 15,
+        confirm_index=18,
+    )
+    kept = suite._drop_locked_idms([after_lock, before_lock, first])
+    assert [lv.price for lv in kept] == [100, 95]
+
+
 def test_luap_suite_emits_only_poi_idm_and_external_structure_without_range_boxes():
     rows = BULL
     levels = LuapSMCSuite(

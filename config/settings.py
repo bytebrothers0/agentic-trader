@@ -141,12 +141,20 @@ IDM_REF_MAX_BARS = 500
 LUAP_SMC_ENABLED = True          # master switch, gated like IDM_ENABLED
 LUAP_SMC_MAX_PER_SIDE = 8        # cap swept/broken history per direction (newest kept)
 LUAP_SMC_MAX_RANGES = 2          # keep only the two most recent dealing ranges
-# Gold H1 Luap tuning from the reference chart: use the supported 50-bar
-# external swing and a 3-bar IDM pivot. Gold H4 uses 12 bars (48 hours), close
-# to H1's 50-hour structure window so sensitivity stays comparable by elapsed time.
-LUAP_SMC_XAUUSD_H1_BOS_SWING_LENGTH = 50
-LUAP_SMC_XAUUSD_H1_IDM_SWING_LENGTH = 3
-LUAP_SMC_XAUUSD_H4_BOS_SWING_LENGTH = 12
+# Unified Luap logic on every timeframe: the IDM source is the union of
+# the reference-candle family and the BOS-anchored/pre-break family, and
+# the sequential multi-verification gate (dealing range -> IDM mitigation
+# -> BOS/CHOCH breakout) is identical everywhere. BOS swing presets below
+# come from an offline sweep per timeframe (dashboard bars, scoring =
+# canonical cross-TF swing hits, event count, IDM/event scatter ratio);
+# timeframes not listed fall back to elapsed-time scaling (~48h in bars,
+# floored at 12 and capped at bars/4).
+LUAP_SMC_ELAPSED_SWING_MINUTES = 2880
+LUAP_SMC_SWING_MIN_BARS = 12
+LUAP_SMC_TF_SWING_PRESETS = {
+    "MN1": 12, "W1": 5, "D1": 8, "H4": 12, "H2": 24, "H1": 48,
+    "M45": 64, "M30": 50, "M15": 75, "M5": 100, "M3": 35, "M1": 50,
+}
 
 # Luap SMC — per-part toggle flags, all gated behind LUAP_SMC_ENABLED.
 LUAP_SMC_PART_PULLBACK = True    # Part 1  — valid pullback identification

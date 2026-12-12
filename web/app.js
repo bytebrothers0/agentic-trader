@@ -72,7 +72,7 @@ document.addEventListener("DOMContentLoaded", () => {
   const TF_BARS = {
     MN1: 100, MN: 100, W1: 300, D1: 100,
     H4: 500, H2: 500, H1: 500,
-    M15: 800, M30: 800, M45: 800, M5: 1000, M3: 1000, M1: 1000,
+    M15: 2000, M30: 2000, M45: 800, M5: 1000, M3: 1000, M1: 1000,
   };
   const tfBars = () => TF_BARS[state.timeframe] || 300;
 
@@ -81,7 +81,7 @@ document.addEventListener("DOMContentLoaded", () => {
   // default. Faster timeframes get a modestly wider context window.
   const AGENT_VISIBLE_BARS = {
     MN1: 80, MN: 80, W1: 100, D1: 100,
-    H4: 120, H2: 140, H1: 160,
+    H4: 120, H2: 140, H1: 300,
     M45: 180, M30: 180, M15: 180,
     M5: 200, M3: 200, M1: 200,
   };
