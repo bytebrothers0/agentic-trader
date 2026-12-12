@@ -1393,6 +1393,8 @@ document.addEventListener("DOMContentLoaded", () => {
 
       if (controller.signal.aborted || requestId !== refreshSequence) return;
       renderVisualRaysAndMarkers();
+      loadDrawings();
+      renderDrawings();
       renderLevelsTable();
       renderAgentDrawings();
       const chartContextLabel = document.getElementById("chartContext");
@@ -2525,7 +2527,325 @@ function drawAgentLine(axPointA, axPointB, text) {
     return bestIndex;
   }
 
+  // =========================================================================
+  // Manual drawings (ported from the backtest review page): draw your own
+  // Luap levels on the live chart, annotate mistakes/corrections as notes,
+  // and export/import them as JSON. Types are Luap-only: BOS / COCH / IDM.
+  // Stored per symbol+timeframe in localStorage.
+  // =========================================================================
+  const DRAW_TYPES = ["BOS", "COCH", "IDM"];
+  const DRAW_COLORS = { BOS: "#7aa2ff", COCH: "#ff9100", IDM: "#ffd600" };
+  const drawLabelLayer = document.getElementById("drawLabelLayer");
+  const drawButtons = document.querySelectorAll(".draw-btn[data-draw]");
+  const btnDrawList = document.getElementById("btnDrawList");
+  const btnDrawExport = document.getElementById("btnDrawExport");
+  const btnDrawImport = document.getElementById("btnDrawImport");
+  const btnMagnet = document.getElementById("btnMagnet");
+  const drawImportFile = document.getElementById("drawImportFile");
+  const drawList = document.getElementById("drawList");
+  const chartSectionEl = document.querySelector(".chart-section");
+
+  state.drawings = [];
+  state.drawingSeries = [];
+  state.drawingLabels = [];
+  state.drawTool = null;
+  state.magnet = true; // snap drawing start-time to the bar; off = free
+
+  function syncCrosshairMode() {
+    try {
+      chart.applyOptions({
+        crosshair: {
+          mode: state.magnet
+            ? LightweightCharts.CrosshairMode.Magnet
+            : LightweightCharts.CrosshairMode.Normal,
+        },
+      });
+    } catch (e) {}
+  }
+  syncCrosshairMode();
+
+  function drawKey() {
+    return `msnr_drawings_${state.symbol}_${state.timeframe}`;
+  }
+
+  function loadDrawings() {
+    try {
+      const raw = localStorage.getItem(drawKey());
+      const arr = raw ? JSON.parse(raw) : [];
+      state.drawings = Array.isArray(arr)
+        ? arr.filter((d) => d && DRAW_TYPES.includes(d.type)
+          && isFinite(d.price) && isFinite(d.time))
+        : [];
+    } catch (e) {
+      state.drawings = [];
+    }
+  }
+
+  function saveDrawings() {
+    try {
+      localStorage.setItem(drawKey(), JSON.stringify(state.drawings));
+    } catch (e) {}
+  }
+
+  function clearDrawingSeries() {
+    state.drawingSeries.forEach((s) => {
+      try { chart.removeSeries(s); } catch (e) {}
+    });
+    state.drawingSeries = [];
+    state.drawingLabels = [];
+  }
+
+  function renderDrawLabels() {
+    if (!drawLabelLayer) return;
+    drawLabelLayer.innerHTML = "";
+    const frag = document.createDocumentFragment();
+    (state.drawingLabels || []).forEach((lb) => {
+      let x = null, y = null;
+      try { x = chart.timeScale().timeToCoordinate(lb.tBar); } catch (e) {}
+      try { y = activeChartSeries().priceToCoordinate(lb.price); } catch (e) {}
+      const el = document.createElement("div");
+      el.className = "chart-tag tag-plain draw-human";
+      el.textContent = lb.text;
+      if (x === null || x === undefined || y === null || y === undefined) {
+        el.style.display = "none";
+      } else {
+        el.style.display = "block";
+        el.style.transform = `translate(${x}px, ${y}px) translate(-50%, -50%)`;
+        if (lb.color) el.style.color = lb.color;
+      }
+      frag.appendChild(el);
+    });
+    drawLabelLayer.appendChild(frag);
+  }
+
+  function renderDrawings() {
+    clearDrawingSeries();
+    if (!state.candles || state.candles.length === 0) return;
+    const lastT = state.candles[state.candles.length - 1].time;
+    state.drawings.forEach((d) => {
+      const startT = state.candles[candleIndexOf(d.time)].time;
+      const ray = chart.addLineSeries({
+        color: DRAW_COLORS[d.type] || "#e6ebf2",
+        lineWidth: 1,
+        lineStyle: LightweightCharts.LineStyle.Dashed,
+        crosshairMarkerVisible: false,
+        priceLineVisible: false,
+        lastValueVisible: false,
+      });
+      ray.setData([
+        { time: startT, value: d.price },
+        { time: lastT, value: d.price }
+      ]);
+      state.drawingSeries.push(ray);
+      state.drawingLabels.push({
+        tBar: startT, price: d.price,
+        text: ("✎ " + d.type + (d.note ? ": " + d.note : "")).slice(0, 60),
+        color: DRAW_COLORS[d.type],
+      });
+    });
+    renderDrawLabels();
+  }
+
+  try {
+    chart.timeScale().subscribeVisibleLogicalRangeChange(() => renderDrawLabels());
+  } catch (e) {}
+
+  function setDrawTool(type) {
+    state.drawTool = state.drawTool === type ? null : type;
+    drawButtons.forEach((b) => {
+      b.classList.toggle("active", b.dataset.draw === state.drawTool);
+    });
+    if (chartSectionEl) chartSectionEl.classList.toggle("drawing", !!state.drawTool);
+  }
+
+  drawButtons.forEach((btn) => {
+    btn.addEventListener("click", () => setDrawTool(btn.dataset.draw));
+  });
+
+  if (btnMagnet) {
+    btnMagnet.addEventListener("click", () => {
+      state.magnet = !state.magnet;
+      btnMagnet.classList.toggle("active", state.magnet);
+      syncCrosshairMode();
+    });
+  }
+
   chart.subscribeClick((param) => {
+    if (!state.drawTool || !param || !param.point || param.time === undefined) return;
+    const tNum = Number(param.time);
+    if (!isFinite(tNum) || !state.candles.length) return;
+    const bi = candleIndexOf(tNum);
+    const barT = state.magnet
+      ? state.candles[bi].time
+      : Math.round(tNum);
+    let price = null;
+    try {
+      const s = activeChartSeries();
+      if (s && typeof s.coordinateToPrice === "function") {
+        price = s.coordinateToPrice(param.point.y);
+      }
+    } catch (e) {}
+    if (price === null || !isFinite(price)) {
+      const c = state.candles[bi];
+      price = c ? c.close : null;
+    }
+    if (price === null || !isFinite(price)) return;
+    if (state.magnet) {
+      const c = state.candles[bi];
+      if (c) {
+        const cands = [c.open, c.high, c.low, c.close];
+        price = cands.reduce((a, b) =>
+          (Math.abs(b - price) < Math.abs(a - price) ? b : a));
+      }
+    }
+    state.drawings.push({
+      id: `d${Date.now().toString(36)}${Math.floor(Math.random() * 1e4)}`,
+      type: state.drawTool,
+      price: Math.round(price * 1000) / 1000,
+      time: barT,
+      note: "",
+      created_at: new Date().toISOString(),
+    });
+    saveDrawings();
+    renderDrawings();
+    renderDrawList();
+    // Stay engaged (TradingView-style): click the tool again to stop.
+  });
+
+  function renderDrawList() {
+    if (!drawList) return;
+    if (!state.drawings.length) {
+      drawList.innerHTML = `<div class="empty-state">No drawings yet. Pick a tool above, then click the chart.</div>`;
+      return;
+    }
+    drawList.innerHTML = "";
+    [...state.drawings].reverse().forEach((d) => {
+      const row = document.createElement("div");
+      row.className = "draw-row";
+      const kind = document.createElement("span");
+      kind.className = "draw-kind";
+      kind.textContent = d.type;
+      kind.style.color = DRAW_COLORS[d.type] || "";
+      const pr = document.createElement("span");
+      pr.className = "draw-price";
+      pr.textContent = Number(d.price).toFixed(2);
+      const note = document.createElement("span");
+      note.className = "draw-note";
+      note.textContent = d.note || "(no note — click to add)";
+      note.title = "Click to edit note";
+      note.addEventListener("click", () => {
+        const next = window.prompt(`Note for this ${d.type} level:`, d.note || "");
+        if (next === null) return;
+        d.note = (next || "").slice(0, 140);
+        saveDrawings();
+        renderDrawings();
+        renderDrawList();
+      });
+      const del = document.createElement("button");
+      del.className = "draw-del";
+      del.textContent = "✕";
+      del.title = "Delete drawing";
+      del.addEventListener("click", () => {
+        state.drawings = state.drawings.filter((x) => x.id !== d.id);
+        saveDrawings();
+        renderDrawings();
+        renderDrawList();
+      });
+      row.appendChild(kind);
+      row.appendChild(pr);
+      row.appendChild(note);
+      row.appendChild(del);
+      drawList.appendChild(row);
+    });
+  }
+
+  if (btnDrawList) {
+    btnDrawList.addEventListener("click", () => {
+      if (!drawList) return;
+      const open = drawList.style.display !== "none";
+      drawList.style.display = open ? "none" : "block";
+      if (!open) renderDrawList();
+    });
+  }
+
+  if (btnDrawExport) {
+    btnDrawExport.addEventListener("click", () => {
+      const payload = {
+        app: "MSNR Terminal drawings",
+        version: 1,
+        symbol: state.symbol,
+        timeframe: state.timeframe,
+        exported_at: new Date().toISOString(),
+        count: state.drawings.length,
+        drawings: state.drawings,
+      };
+      const blob = new Blob([JSON.stringify(payload, null, 2)],
+        { type: "application/json" });
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = `drawings_${state.symbol}_${state.timeframe}.json`;
+      document.body.appendChild(a);
+      a.click();
+      setTimeout(() => {
+        URL.revokeObjectURL(a.href);
+        a.remove();
+      }, 500);
+    });
+  }
+
+  if (btnDrawImport) {
+    btnDrawImport.addEventListener("click", () => {
+      if (drawImportFile) drawImportFile.click();
+    });
+  }
+
+  if (drawImportFile) {
+    drawImportFile.addEventListener("change", () => {
+      const file = drawImportFile.files && drawImportFile.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        try {
+          const data = JSON.parse(reader.result);
+          const arr = Array.isArray(data) ? data : data.drawings;
+          if (!Array.isArray(arr)) throw new Error("no drawings array");
+          let added = 0;
+          arr.forEach((d) => {
+            if (!d || !DRAW_TYPES.includes(d.type)
+                || !isFinite(Number(d.price)) || !isFinite(Number(d.time))) return;
+            if (state.drawings.some((x) => x.id === d.id)) return;
+            state.drawings.push({
+              id: String(d.id || `d${Date.now().toString(36)}${added}`),
+              type: d.type,
+              price: Number(d.price),
+              time: Number(d.time),
+              note: String(d.note || "").slice(0, 140),
+              created_at: String(d.created_at || new Date().toISOString()),
+            });
+            added++;
+          });
+          saveDrawings();
+          renderDrawings();
+          renderDrawList();
+          alert(`Imported ${added} drawing(s).`);
+        } catch (err) {
+          alert(`Import failed: ${err.message}`);
+        }
+        drawImportFile.value = "";
+      };
+      reader.readAsText(file);
+    });
+  }
+
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && state.drawTool
+        && !/INPUT|TEXTAREA|SELECT/.test(e.target.tagName || "")) {
+      setDrawTool(state.drawTool);
+    }
+  });
+
+  chart.subscribeClick((param) => {
+    if (state.drawTool) return; // clicks place drawings while a tool is active
     if (!param || !param.point || !param.time || !state.levels.length) return;
     const index = levelHitAtChartPoint(param.point, param.time);
     if (index >= 0) focusLevel(index, false);

@@ -380,7 +380,19 @@
       
       <!-- Interactive Chart Area -->
       <div class="chart-section">
-        <div id="tvChartContainer" class="chart-container"><div class="chart-label-layer" id="chartLabelLayer"></div></div>
+        <div id="tvChartContainer" class="chart-container"><div class="chart-label-layer" id="chartLabelLayer"></div><div class="chart-label-layer" id="drawLabelLayer"></div></div>
+        <div class="draw-toolbar" id="drawToolbar">
+          <span class="draw-label" title="Draw your own Luap levels (mistakes / corrections), then export them as JSON">DRAW</span>
+          <button class="draw-btn" data-draw="BOS" title="Draw BOS level">BOS</button>
+          <button class="draw-btn" data-draw="COCH" title="Draw CHOCH (COCH) level">COCH</button>
+          <button class="draw-btn" data-draw="IDM" title="Draw IDM level">IDM</button>
+          <button class="draw-btn wide" id="btnDrawList" title="List / edit my drawings">☰</button>
+          <button class="draw-btn wide" id="btnDrawExport" title="Export my drawings as JSON">⤓</button>
+          <button class="draw-btn wide" id="btnDrawImport" title="Import drawings JSON">⤒</button>
+          <button class="draw-btn wide active" id="btnMagnet" title="Magnet: snap drawings to bars (off = free placement)">🧲</button>
+          <input type="file" id="drawImportFile" accept=".json,application/json" style="display:none;">
+        </div>
+        <div class="draw-list" id="drawList" style="display:none;"></div>
         
         <!-- Chart Floating Stats -->
         <div class="chart-floating-overlay">
@@ -639,6 +651,6 @@
     </section>
   </div>
 
-  <script src="/static/app.js?v=46"></script>
+  <script src="/static/app.js?v=48draw"></script>
 </body>
 </html>
